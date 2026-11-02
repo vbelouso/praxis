@@ -1,0 +1,14 @@
+FROM rust:1.96-alpine3.24 AS builder
+
+RUN apk add --no-cache cmake make g++ perl musl-dev
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN cargo build --release --locked
+
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.6
+RUN microdnf install -y ca-certificates && microdnf clean all
+COPY --from=builder --chown=0:0 --chmod=0555 /src/target/release/workflow-delegation-a2a-poc /usr/local/bin/workflow-delegation-a2a-poc
+USER 10001
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/workflow-delegation-a2a-poc"]

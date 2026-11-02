@@ -1,0 +1,34 @@
+listeners:
+  - name: egress
+    address: 127.0.0.1:{proxy_port}
+    filter_chains: [main]
+filter_chains:
+  - name: main
+    filters:
+      - filter: router
+        routes:
+          - path_prefix: /
+            cluster: agent
+      - filter: workflow_delegation
+        workload_auth:
+          jwt_svid_audience: praxis-workflow-delegation
+        token_url: https://127.0.0.1:9/realms/praxis/protocol/openid-connect/token
+        introspection_url: https://127.0.0.1:9/realms/praxis/protocol/openid-connect/token/introspect
+        requester_client_id: test-client
+        requester_client_secret_env: PRAXIS_TEST_DELEGATION_SECRET
+        continuation_audience: test-client
+        test_only_in_memory_storage: true
+        targets:
+          - cluster: agent
+            audience: agent
+            default_scopes:
+              - agent.invoke
+            allowed_scopes:
+              - agent.invoke
+      - filter: load_balancer
+        clusters:
+          - name: agent
+            endpoints:
+              - 127.0.0.1:{backend_port}
+insecure_options:
+  allow_private_endpoints: true

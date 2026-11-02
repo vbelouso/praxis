@@ -1,0 +1,30 @@
+[package]
+name = "praxis-workflow-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "praxis"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+praxis = { version = "0.7.4", package = "praxis-proxy", default-features = false }
+praxis-core = { version = "0.7.4", package = "praxis-proxy-core" }
+praxis-filter = { version = "0.7.4", package = "praxis-proxy-filter", default-features = false }
+praxis-workflow-delegation-filter = { path = "../../extensions/workflow-delegation-filter", optional = true }
+
+[dev-dependencies]
+praxis-test-utils = { path = "../../.build/praxis/tests/utils" }
+
+[features]
+default = []
+workflow-delegation = ["dep:praxis-workflow-delegation-filter"]
+delegation-broker = ["workflow-delegation"]
+config-reload = ["praxis/config-reload"]
+
+[lints]
+workspace = true

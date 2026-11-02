@@ -1,0 +1,361 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: praxis-workflow-delegation
+  namespace: "${E2E_NAMESPACE}"
+imagePullSecrets:
+  - name: "${QUAY_PULL_SECRET_NAME}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workflow-orchestrator
+  namespace: "${E2E_NAMESPACE}"
+imagePullSecrets:
+  - name: "${QUAY_PULL_SECRET_NAME}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ericsson-agent
+  namespace: "${E2E_NAMESPACE}"
+imagePullSecrets:
+  - name: "${QUAY_PULL_SECRET_NAME}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-a
+  namespace: "${E2E_NAMESPACE}"
+imagePullSecrets:
+  - name: "${QUAY_PULL_SECRET_NAME}"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agent-b
+  namespace: "${E2E_NAMESPACE}"
+imagePullSecrets:
+  - name: "${QUAY_PULL_SECRET_NAME}"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: praxis
+  template:
+    metadata:
+      labels:
+        app: praxis
+    spec:
+      serviceAccountName: praxis-workflow-delegation
+      containers:
+        - name: praxis
+          image: "${PRAXIS_IMAGE}"
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/spire-agent.sock
+            - name: PRAXIS_JWT_SVID_AUDIENCE
+              value: "${PRAXIS_JWT_SVID_AUDIENCE}"
+            - name: RUST_LOG
+              value: "info,praxis_workflow_delegation_filter=debug,praxis_filter=debug"
+          volumeMounts:
+            - name: praxis-config
+              mountPath: /etc/praxis
+              readOnly: true
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: praxis-config
+          configMap:
+            name: praxis-config
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: praxis
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  selector:
+    app: praxis
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: praxis
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  host: "praxis-${E2E_NAMESPACE}.${E2E_APPS_DOMAIN}"
+  to:
+    kind: Service
+    name: praxis
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workflow-orchestrator
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: workflow-orchestrator
+  template:
+    metadata:
+      labels:
+        app: workflow-orchestrator
+    spec:
+      serviceAccountName: workflow-orchestrator
+      containers:
+        - name: orchestrator
+          image: "${A2A_IMAGE}"
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: orchestrator-config
+          env:
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/spire-agent.sock
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: spiffe-workload-api
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: workflow-orchestrator
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  selector:
+    app: workflow-orchestrator
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: workflow-orchestrator
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  host: "workflow-${E2E_NAMESPACE}.${E2E_APPS_DOMAIN}"
+  to:
+    kind: Service
+    name: workflow-orchestrator
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-a
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-a
+  template:
+    metadata:
+      labels:
+        app: agent-a
+    spec:
+      serviceAccountName: agent-a
+      containers:
+        - name: agent
+          image: "${A2A_IMAGE}"
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_ROLE
+              value: agent-a
+            - name: E2E_CAPTURE_TOKENS
+              value: "${E2E_CAPTURE_TOKENS}"
+            - name: AGENT_A_OAUTH_ISSUER
+              value: "${RHBK_ISSUER}"
+            - name: AGENT_A_OAUTH_AUDIENCE
+              value: agent-a
+            - name: AGENT_A_JWKS_URL
+              value: "${RHBK_ISSUER}/protocol/openid-connect/certs"
+            - name: AGENT_A_REQUIRED_SCOPE
+              value: agent.invoke
+            - name: AGENT_A_PUBLIC_URL
+              value: "https://praxis-${E2E_NAMESPACE}.${E2E_APPS_DOMAIN}/agent-a"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-a
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  selector:
+    app: agent-a
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-b
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-b
+  template:
+    metadata:
+      labels:
+        app: agent-b
+    spec:
+      serviceAccountName: agent-b
+      containers:
+        - name: agent
+          image: "${A2A_IMAGE}"
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: APP_ROLE
+              value: agent-b
+            - name: E2E_CAPTURE_TOKENS
+              value: "${E2E_CAPTURE_TOKENS}"
+            - name: AGENT_B_OAUTH_ISSUER
+              value: "${RHBK_ISSUER}"
+            - name: AGENT_B_OAUTH_AUDIENCE
+              value: agent-b
+            - name: AGENT_B_JWKS_URL
+              value: "${RHBK_ISSUER}/protocol/openid-connect/certs"
+            - name: AGENT_B_REQUIRED_SCOPE
+              value: agent.invoke
+            - name: AGENT_B_PUBLIC_URL
+              value: "https://praxis-${E2E_NAMESPACE}.${E2E_APPS_DOMAIN}/agent-b"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-b
+  namespace: "${E2E_NAMESPACE}"
+spec:
+  selector:
+    app: agent-b
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

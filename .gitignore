@@ -1,0 +1,8 @@
+/target/
+/.build/
+**/target/
+**/__pycache__/
+**/config.env
+**/evidence/
+**/*.pem
+**/*.key

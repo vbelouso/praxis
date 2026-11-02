@@ -1,0 +1,69 @@
+# Workflow Delegation Session
+#
+# Keeps renewable workflow authorization inside the Praxis delegation
+# extension and injects a short-lived target token into downstream requests.
+#
+# Requires the `workflow-delegation` host feature and access to the local
+# SPIFFE Workload API socket (`SPIFFE_ENDPOINT_SOCKET`). This example uses
+# Keycloak Federated Client Authentication. TLS protects transport;
+# caller workload identity is validated from JWT-SVIDs, not TLS client certs.
+# This example uses in-memory stores for integration testing; state is lost on restart.
+#
+# This example uses private service addresses; production deployments should
+# keep endpoint restrictions enabled and add only their approved ranges.
+#
+# Usage:
+#   cargo run -p praxis-workflow-host --features workflow-delegation -- \
+#     -c integration/workflow-delegation.yaml
+
+listeners:
+  - name: workflow-egress
+    address: "127.0.0.1:8443"
+    filter_chains:
+      - workflow
+    tls:
+      certificates:
+        - cert_path: /etc/praxis/tls/server.pem
+          key_path: /etc/praxis/tls/server-key.pem
+
+insecure_options:
+  allow_private_endpoints: true
+
+filter_chains:
+  - name: workflow
+    filters:
+      - filter: router
+        routes:
+          - path_prefix: "/_praxis/delegations/"
+            cluster: ols-agent
+          - path_prefix: "/agents/ols/"
+            cluster: ols-agent
+
+      - filter: workflow_delegation
+        workload_auth:
+          jwt_svid_audience: praxis-workflow-delegation
+        token_url: https://rhbk.internal/realms/praxis/protocol/openid-connect/token
+        introspection_url: https://rhbk.internal/realms/praxis/protocol/openid-connect/token/introspect
+        requester_client_id: rh-orchestrator
+        requester_client_assertion_audience: https://rhbk.internal/realms/praxis
+        continuation_audience: rh-orchestrator
+        test_only_in_memory_storage: true
+        session_header: x-workflow-delegation-session
+        workflow_id_header: x-workflow-id
+        subject_token_header: x-workflow-subject-token
+        timeout_ms: 2000
+        max_token_lifetime_seconds: 300
+        targets:
+          - cluster: ols-agent
+            audience: ols-agent
+            default_scopes:
+              - agent.invoke
+            allowed_scopes:
+              - agent.invoke
+              - diagnostics.read
+
+      - filter: load_balancer
+        clusters:
+          - name: ols-agent
+            endpoints:
+              - "ols-agent.internal:8443"

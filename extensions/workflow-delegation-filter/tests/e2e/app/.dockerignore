@@ -1,0 +1,7 @@
+*
+!Cargo.toml
+!Cargo.lock
+!Containerfile
+!src/
+!src/main.rs
+target/
