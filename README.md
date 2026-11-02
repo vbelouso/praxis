@@ -6,42 +6,26 @@ The extension provides INITIATE, ACQUIRE, and REVOKE operations. An initiating a
 
 ## Integrating the Extension
 
-The extension is a Rust crate registered at build time. The filter name is `workflow_delegation`. The crate exports registration metadata and can also be registered through Praxis's public `ServerComposition` APIs.
+The extension is a Rust crate discovered by the standard Praxis server at build time. Its configured filter name is `workflow_delegation`.
 
-The supplied `praxis-workflow-host` binary demonstrates this integration. It registers the filter, attaches the Praxis-managed outbound HTTP client through a `PipelineExtension`, and starts the Praxis server runtime. Use the host as a reference when integrating the crate into your Praxis distribution.
-
-Add the crate to a Rust host that uses a compatible Praxis release:
+Add the extension as a direct runtime dependency in the Praxis server package, `crates/server/Cargo.toml`:
 
 ```toml
 [dependencies]
 praxis-workflow-delegation-filter = { git = "https://github.com/vbelouso/praxis.git", rev = "<release-commit>" }
 ```
 
-Register the filter and transport hook in your server composition:
+Praxis reads the crate's `praxis-filters` metadata and generates the call to its exported registration function. Rebuild Praxis, then configure `workflow_delegation` in YAML after the router and before load balancing. INITIATE and REVOKE must pass through that chain.
 
-```rust
-use praxis::ServerComposition;
-use praxis_workflow_delegation_filter::DelegationTransport;
+The extension owns its pooled authorization-server HTTP client. Registration requires no custom server-composition hook. A prebuilt executable must include the crate at build time before its YAML configuration can use the filter.
 
-let mut registry = praxis::build_full_registry();
-praxis_workflow_delegation_filter::register_filters(&mut registry);
-let composition = ServerComposition::with_registry(registry)
-    .add_pipeline_extension_factory(|context| {
-        Ok(Box::new(DelegationTransport::new(
-            context.subrequest_client().clone(),
-        )))
-    });
-```
-
-Pass the composition to `praxis::try_run_server_with_composition`. Place the filter after the router and before load balancing. Route INITIATE and REVOKE control paths through the same filter chain.
-
-For supported Praxis versions and package alignment, refer to [Integration Details](integration/README.md). A prebuilt binary must include the extension at build time before its YAML configuration can use `workflow_delegation`.
+Refer to [Integration Details](integration/README.md) for the supported version, source-package alignment, and build procedure. This repository provides a script that prepares an isolated Praxis build with those Cargo settings.
 
 ## Production Storage Requirements
 
 Production deployments must provide durable implementations of `DelegationStore` and `CredentialStore` through `DelegationManager`. Protect renewable credentials with the deployment's secret-storage controls. Configure the deployment so refresh-token rotation remains serialized for each session.
 
-The included YAML factory and example host use in-memory stores for functional validation. Those stores lose session metadata and renewable credentials after restart or pipeline reload. The `test_only_in_memory_storage: true` setting explicitly selects this validation mode. Do not use that mode for production sessions.
+The included YAML factory uses in-memory stores for functional validation. Those stores lose session metadata and renewable credentials after restart or pipeline reload. The `test_only_in_memory_storage: true` setting explicitly selects this validation mode. Do not use that mode for production sessions.
 
 The manager serializes operations within one manager instance. Deployments that run more than one instance must route each session to one active manager or provide equivalent coordination before enabling concurrent refresh-token rotation. The interfaces do not supply distributed locking or high availability by themselves.
 
@@ -49,29 +33,31 @@ The manager serializes operations within one manager instance. Deployments that 
 
 The repository pins a compatible Praxis source revision for reproducible builds. Install Rust 1.96.0, Python 3.11 or later, CMake 3.31 or later, a C/C++ toolchain, pkg-config, and OpenSSL development libraries.
 
-Prepare the pinned Praxis dependency and build the host with the extension enabled:
+Build the standard Praxis executable with the extension:
 
 ```sh
-python3 scripts/prepare-praxis.py
-cargo build --locked -p praxis-workflow-host --features workflow-delegation
+make binary
 ```
 
-The resulting executable is `target/debug/praxis`. It accepts a Praxis YAML file with `-c` or `--config`. Set `SPIFFE_ENDPOINT_SOCKET` for Workload API access before starting the host.
+The `make binary` target runs `python3 scripts/build-praxis.py`. The resulting executable is `target/debug/praxis`. It accepts a Praxis YAML file with `-c` or `--config`. Set `SPIFFE_ENDPOINT_SOCKET` for Workload API access before starting Praxis.
 
 ## Testing
 
-Run the lifecycle and host tests, formatting, and Clippy checks from the repository root:
+Prepare the test dependencies, then run the lifecycle and pipeline tests, formatting, and Clippy checks:
 
 ```sh
+python3 scripts/prepare-praxis.py
+python3 scripts/build-praxis.py
 cargo test --locked --workspace --features workflow-delegation
 cargo check --locked -p praxis-workflow-host --no-default-features
 cargo clippy --locked --workspace --all-targets \
   --features workflow-delegation -- -D warnings
 cargo +nightly-2026-03-28 fmt --all -- --check
-python3 -m unittest discover -s tests -p 'test_*.py'
+PRAXIS_TEST_BINARY=target/debug/praxis \
+  python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The lifecycle tests verify session creation, renewable-state continuation, refresh rotation, policy enforcement, storage errors, and revocation. The host test verifies that unauthenticated requests fail closed. The live Workload API test requires SPIFFE credentials and is ignored by default.
+The lifecycle tests verify session creation, renewable-state continuation, refresh rotation, policy enforcement, storage errors, and revocation. The pipeline tests verify credential injection and revocation without additional pipeline extensions, and reject unauthenticated requests. The live Workload API test requires SPIFFE credentials and is ignored by default.
 
 For a live multi-service integration run, refer to the [OpenShift integration test guide](extensions/workflow-delegation-filter/tests/e2e/openshift/README.md). The test runner creates cluster resources and publishes container images; configure its registry and cluster context before running it.
 
@@ -126,3 +112,5 @@ Revocation denies later ACQUIRE requests. It does not revoke target access token
 [Architecture Explained](ARCHITECTURE.md) describes the lifecycle, identities, trust boundaries, storage contracts, and RHBK interactions. The [extension reference](extensions/workflow-delegation-filter/README.md) documents configuration and request behavior.
 
 The extension validates workload identity through SPIFFE JWT-SVIDs. It does not use mTLS certificate metadata or `peer_identity_trust` as the workflow authorization identity. Workflow IDs correlate requests and bind session state; they do not authenticate callers. Logical scopes enforce Praxis policy and are not sent to RHBK as OAuth `scope` parameters.
+
+[PPE Delegation](docs/architecture/ppe-delegation.md) compares the Policy Engine token-exchange capability with renewable workflow sessions.

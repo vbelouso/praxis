@@ -16,7 +16,6 @@ mod manager;
 mod rhbk;
 mod session;
 mod store;
-mod transport;
 mod workload_auth;
 
 pub use authorization_server::{
@@ -30,7 +29,6 @@ pub use manager::{
 use praxis_filter::export_filters;
 pub use session::{DelegationSession, DelegationSessionId, DelegationStatus, ExecutionCredential, Secret, SecretRef};
 pub use store::{CredentialStore, DelegationStore, InMemoryCredentialStore, InMemoryDelegationStore, StoreError};
-pub use transport::DelegationTransport;
 pub use workload_auth::{
     AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, WorkloadAuthError, WorkloadAuthenticator,
 };

@@ -4,9 +4,9 @@ Praxis Workflow Delegation manages long-running workflow authorization inside a 
 
 ## Integrating the Filter
 
-The crate exports the `workflow_delegation` HTTP filter and uses Praxis's external-filter registration metadata. A host can register the filter and provide Praxis's shared HTTP client through the public `ServerComposition` pipeline extension API.
+The crate exports the `workflow_delegation` HTTP filter and declares Praxis's external-filter registration metadata. The standard Praxis server discovers it when the crate is a direct server dependency. The filter owns its authorization-server HTTP client.
 
-The supplied `praxis-workflow-host` demonstrates the registration and transport hook. Refer to [Integration Details](../../integration/README.md) for customer-host integration and version requirements.
+Refer to [Integration Details](../../integration/README.md) for registration, package alignment, build commands, and version requirements.
 
 Place the router before `workflow_delegation` and load balancing after it. The router selects the target cluster; the delegation filter checks its policy before forwarding. Route the INITIATE and REVOKE paths through the same filter chain.
 

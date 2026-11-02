@@ -3,10 +3,11 @@
 
 //! HTTP lifecycle endpoints and downstream credential injection.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+use praxis_core::subrequest::{SubRequestClient, SubRequestConnector};
 use praxis_filter::{
     FilterAction, FilterError, HttpFilter, HttpFilterContext, Rejection, TerminalResponse, parse_filter_config,
 };
@@ -14,7 +15,6 @@ use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::{
-    DelegationTransport,
     authorization_server::AuthorizationServer,
     manager::{AcquireRequest, DelegationError, DelegationManager, InitiateRequest, RevokeRequest, TargetPolicy},
     rhbk::RhbkAuthorizationServer,
@@ -112,6 +112,8 @@ struct TargetConfig {
 /// stores are test-only and restart-destructive; durable storage backends can
 /// be installed through the `DelegationManager` constructor.
 pub struct WorkflowDelegationFilter {
+    /// Extension-owned pooled OAuth transport, initialized on first authorized use.
+    client: OnceLock<SubRequestClient>,
     /// Manager that implements the lifecycle and storage policy.
     manager: DelegationManager,
     /// Workload credential validator.
@@ -183,6 +185,14 @@ fn default_max_token_lifetime_seconds() -> u64 {
 }
 
 impl WorkflowDelegationFilter {
+    /// Reuse a bounded connection pool without requiring host pipeline extensions.
+    fn authorization_client(&self) -> &SubRequestClient {
+        self.client.get_or_init(|| {
+            praxis_tls::provider::install();
+            SubRequestClient::with_max_response_bytes(SubRequestConnector::new(16, Some(32)), 16_384)
+        })
+    }
+
     /// Build a filter around a manager with caller-supplied storage backends.
     ///
     /// This constructor uses the default context headers and control paths.
@@ -195,6 +205,7 @@ impl WorkflowDelegationFilter {
         workload_authenticator: std::sync::Arc<dyn WorkloadAuthenticator>,
     ) -> Self {
         Self {
+            client: OnceLock::new(),
             manager,
             workload_authenticator,
             targets,
@@ -318,6 +329,7 @@ impl WorkflowDelegationFilter {
             "workflow_delegation is using test-only in-memory stores; restart or pipeline reload loses sessions"
         );
         Ok(Box::new(Self {
+            client: OnceLock::new(),
             manager,
             workload_authenticator: std::sync::Arc::new(SpiffeWorkloadApiAuthenticator::new(
                 config.workload_auth.jwt_svid_audience,
@@ -356,13 +368,7 @@ impl WorkflowDelegationFilter {
         let Some(initiating_access_token) = secret_request_header(ctx, &self.subject_token_header) else {
             return FilterAction::Reject(Rejection::status(400));
         };
-        let Some(client) = ctx
-            .extensions
-            .get::<DelegationTransport>()
-            .map(DelegationTransport::client)
-        else {
-            return FilterAction::Reject(Rejection::status(503));
-        };
+        let client = self.authorization_client();
         let request = InitiateRequest {
             workflow_id,
             authenticated_workload,
@@ -436,13 +442,7 @@ impl WorkflowDelegationFilter {
         ) else {
             return Ok(FilterAction::Reject(Rejection::status(400)));
         };
-        let Some(client) = ctx
-            .extensions
-            .get::<DelegationTransport>()
-            .map(DelegationTransport::client)
-        else {
-            return Ok(FilterAction::Reject(Rejection::status(503)));
-        };
+        let client = self.authorization_client();
         let scope_header_present = ctx.request.headers.contains_key(&self.scope_header);
         let supplied_scopes = scope_header_present
             .then(|| requested_scopes(ctx, &self.scope_header))

@@ -1987,12 +1987,14 @@ dependencies = [
 name = "praxis-workflow-host"
 version = "0.1.0"
 dependencies = [
- "clap",
+ "async-trait",
  "praxis-proxy",
  "praxis-proxy-core",
  "praxis-proxy-filter",
  "praxis-test-utils",
  "praxis-workflow-delegation-filter",
+ "secrecy",
+ "serde_json",
 ]
 
 [[package]]

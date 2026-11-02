@@ -18,7 +18,7 @@ Praxis workflow_delegation filter
 
 The filter runs after routing and before load balancing. Routing selects a cluster; the filter checks session and target policy; load balancing selects the endpoint. INITIATE and REVOKE return local responses. Other requests trigger ACQUIRE.
 
-The host supplies Praxis's shared HTTP client through the public `ServerComposition` and `PipelineExtension` APIs. `DelegationTransport` places that client in typed request context for bounded RHBK calls.
+The standard Praxis server discovers the filter at build time through its external-filter metadata. The filter owns a reusable, bounded authorization-server HTTP client and requires no transport registration hook.
 
 ## Identity and Credentials
 

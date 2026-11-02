@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
-# Build the reference host with the pinned Praxis dependency.
-# Run scripts/prepare-praxis.py before building from the repository root.
+# Build the standard Praxis server with the workflow filter auto-discovered.
+# Prepare the runtime manifests and lockfile as described in README.md.
 
 # ------------------------------------------------------------------------------
 # Stage 1: Build
@@ -13,7 +13,8 @@ FROM rust:1.96-alpine3.24 AS builder
 # praxis performs all of its cryptography in the system OpenSSL and links it
 # dynamically, so the musl target must not produce a static executable (the
 # Alpine Rust image's default) and the builder needs the OpenSSL headers.
-ENV RUSTFLAGS="-C target-feature=-crt-static"
+ENV RUSTFLAGS="-C target-feature=-crt-static" \
+    CARGO_TARGET_DIR=/src/target
 RUN apk add --no-cache musl-dev pkgconf cmake make g++ openssl-dev
 
 WORKDIR /src
@@ -22,20 +23,18 @@ WORKDIR /src
 # Build
 # ------------------------------------------------------------------------------
 
-# Both this workspace and the clean pinned dependency are build inputs.
+# The extension and prepared standard server are build inputs.
 # .dockerignore excludes credentials, evidence, Git state, and build output.
-COPY Cargo.toml Cargo.lock ./
-COPY crates crates
 COPY extensions extensions
-COPY .build/praxis .build/praxis
+COPY .build/runtime .build/runtime
 
 # Use dedicated cache IDs for this integration image. Refresh source timestamps
 # so a cached target cannot hide changed local or dependency source files.
 RUN --mount=type=cache,id=workflow-delegation-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=workflow-delegation-target,target=/src/target,sharing=locked \
-    find crates extensions .build/praxis/crates -type f -exec touch {} + \
-    && cargo build --release --locked -p praxis-workflow-host \
-        --features workflow-delegation \
+    find extensions .build/runtime/crates -type f -exec touch {} + \
+    && cargo build --manifest-path .build/runtime/Cargo.toml \
+        --release --locked -p praxis-proxy --bin praxis \
     && cp target/release/praxis /usr/local/bin/praxis
 
 # ------------------------------------------------------------------------------
@@ -70,7 +69,7 @@ COPY --from=builder --chown=root:root --chmod=0555 \
     /usr/local/bin/praxis /usr/local/bin/praxis
 
 COPY --chown=praxis:praxis --chmod=0444 \
-    .build/praxis/examples/configs/operations/container-default.yaml \
+    .build/runtime/examples/configs/operations/container-default.yaml \
     /etc/praxis/config.yaml
 
 USER praxis:praxis

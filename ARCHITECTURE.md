@@ -17,7 +17,7 @@ flowchart TD
     F -->|Short-lived target Bearer token| A[Downstream Agent]
 ```
 
-The host registers the filter and attaches `DelegationTransport` through the public `ServerComposition` pipeline extension API. The pipeline hook supplies the Praxis-managed HTTP client through typed request context. The extension uses that client for bounded authorization-server calls.
+The standard Praxis server discovers the extension through its external-filter metadata when the crate is a direct server dependency. The filter owns a reusable, bounded HTTP client for authorization-server calls. Refer to [Integration Details](integration/README.md) for registration and package alignment.
 
 The filter runs after routing and before load balancing. Routing selects a cluster, the filter checks the session and target policy, and load balancing selects an endpoint. INITIATE and REVOKE return local responses. A downstream request triggers ACQUIRE.
 
@@ -106,4 +106,8 @@ Use durable session and credential stores for production sessions. Coordinate re
 
 ## Validation
 
-Lifecycle tests use a fake authorization server and verify continuation after the initiating token is discarded, refresh rotation, policy denial, store failures, and revocation. The host integration test checks that requests without a valid caller JWT-SVID fail closed. The OpenShift integration test exercises SPIFFE validation, RHBK exchange and refresh, target credential injection, and revocation.
+Lifecycle tests use a fake authorization server and verify continuation after the initiating token is discarded, refresh rotation, policy denial, store failures, and revocation. The HTTP pipeline tests verify the lifecycle, credential injection, header stripping, and revocation without additional pipeline extensions, and reject unauthenticated requests. The OpenShift integration test exercises SPIFFE validation, RHBK exchange and refresh, target credential injection, and revocation.
+
+## Policy Engine Delegation
+
+[PPE Delegation and Workflow Sessions](docs/architecture/ppe-delegation.md) compares token exchange, scope handling, and the renewable-session boundary. PPE is an optional policy integration candidate, not a required session service.

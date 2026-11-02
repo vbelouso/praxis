@@ -3,7 +3,7 @@
 # Keeps renewable workflow authorization inside the Praxis delegation
 # extension and injects a short-lived target token into downstream requests.
 #
-# Requires the `workflow-delegation` host feature and access to the local
+# Requires a Praxis executable built with this extension and access to the local
 # SPIFFE Workload API socket (`SPIFFE_ENDPOINT_SOCKET`). This example uses
 # Keycloak Federated Client Authentication. TLS protects transport;
 # caller workload identity is validated from JWT-SVIDs, not TLS client certs.
@@ -13,8 +13,7 @@
 # keep endpoint restrictions enabled and add only their approved ranges.
 #
 # Usage:
-#   cargo run -p praxis-workflow-host --features workflow-delegation -- \
-#     -c integration/workflow-delegation.yaml
+#   target/debug/praxis -c integration/workflow-delegation.yaml
 
 listeners:
   - name: workflow-egress

@@ -16,15 +16,21 @@ The test uses the current OpenShift context and the fixed `daboogie-praxis` name
 
 ## Configure and Run
 
-From the repository root, prepare the pinned Praxis dependency and create the ignored test configuration file:
+From the repository root, prepare the standard Praxis build manifests and lockfile and create the ignored test configuration file:
 
 ```sh
-python3 scripts/prepare-praxis.py
+make prepare-container
 cp extensions/workflow-delegation-filter/tests/e2e/openshift/config.env.example \
   extensions/workflow-delegation-filter/tests/e2e/openshift/config.env
 ```
 
 Set `QUAY_NAMESPACE` in `config.env`. Keep `E2E_SKIP_IMAGE_BUILD=false` to build and publish images, or set it to `true` when all configured image tags already exist in the registry. The SPIFFE registration wait defaults to 120 seconds and accepts values from 5 through 240 seconds.
+
+To build the Praxis integration image locally, run this command from the repository root:
+
+```sh
+make container-image IMAGE_REPOSITORY=praxis-workflow-delegation TAG=<version>
+```
 
 Run the integration test:
 
