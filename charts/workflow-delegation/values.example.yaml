@@ -18,3 +18,27 @@ rhbk:
     adminSecret: rhbk-admin
 caller:
   existingSecret: workflow-caller
+
+# Keep installed components enabled in every later upgrade of this release.
+application:
+  enabled: true
+operators:
+  rhbk:
+    enabled: false
+    # Select a channel offered by the cluster catalog when enabling installation.
+    channel: ""
+  identity:
+    enabled: false
+prerequisites:
+  rhbk:
+    enabled: false
+    hostname: sso.apps.cluster.acme.example
+    database:
+      existingSecret: rhbk-database
+      storageSize: 2Gi
+  identity:
+    enabled: false
+    trustDomain: apps.cluster.acme.example
+    clusterName: workflow-delegation
+    jwtIssuer: https://oidc-discovery.apps.cluster.acme.example
+    storageSize: 5Gi

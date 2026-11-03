@@ -1,4 +1,6 @@
-# Integrating with Praxis
+# Local Praxis Integration
+
+This guide covers building and running the standard Praxis binary with the extension. Supply existing RHBK and SPIFFE endpoints in the local configuration. For a complete cluster demo, refer to the [OpenShift demo guide](../demo/openshift/README.md).
 
 Praxis Workflow Delegation uses the standard [external-filter auto-discovery mechanism](https://github.com/praxis-proxy/praxis/blob/1de023cba3fee967f828c9ff35f27596f8f6792c/docs/filters/extensions.md). The supported source build is Praxis 0.7.4 at the revision recorded in [upstream-revision.txt](upstream-revision.txt). Compatibility with other releases requires validation.
 
@@ -42,13 +44,13 @@ The example requires deployment-specific endpoint, TLS, identity, and target set
 
 ## Building a Container Image
 
-Build the integration image locally from the repository root:
+Build the Praxis runtime image locally from the repository root:
 
 ```sh
 make container-image IMAGE_REPOSITORY=praxis-workflow-delegation TAG=<version>
 ```
 
-The target prepares the pinned source and lockfile, then runs Podman when it is installed. It selects Docker when Podman is unavailable. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `IMAGE_REPOSITORY` to select another image path. Without `QUAY_NAMESPACE`, the target uses the local image name `praxis-workflow-delegation`. The image remains local until you push it to a registry.
+The target prepares the pinned source and resolves its extended dependency graph into the runtime lockfile, then runs Podman when it is installed. It selects Docker when Podman is unavailable. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `IMAGE_REPOSITORY` to select another image path. Without `QUAY_NAMESPACE`, the target uses the local image name `praxis-workflow-delegation`. The image remains local until you push it to a registry.
 
 ## Aligning Praxis Packages
 
@@ -85,6 +87,6 @@ Place `workflow_delegation` after the router and before load balancing. Routing 
 
 The extension crate includes HTTP pipeline tests for credential injection, header removal, revocation, and unauthenticated requests. The Python smoke test verifies filter auto-discovery in the standard Praxis executable.
 
-## Installing on OpenShift
+## OpenShift Demo Deployment
 
-The [Helm installation guide](../extensions/workflow-delegation-filter/tests/e2e/openshift/README.md) covers existing-instance reuse, optional Operator and service installation, realm setup, and the ACME acceptance Job. Configure the image references and identity endpoints in Helm values. Supply administrator and caller credentials through existing Kubernetes Secrets.
+The [Helm installation guide](../charts/workflow-delegation/README.md) covers existing-instance reuse, optional Operator and service installation, realm setup, and the ACME acceptance Job. Configure the image references and identity endpoints in Helm values. Supply administrator and caller credentials through existing Kubernetes Secrets.

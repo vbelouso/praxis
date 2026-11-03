@@ -1,0 +1,30 @@
+{{- range $component := list "identity" "rhbk" }}
+{{- $settings := index $.Values.operators $component }}
+{{- if $settings.enabled }}
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: workflow-delegation-{{ $component }}
+  namespace: {{ default $.Release.Namespace $settings.namespace }}
+spec:
+  {{- if eq $component "rhbk" }}
+  targetNamespaces:
+    - {{ default $.Release.Namespace $settings.namespace }}
+  {{- else }}
+  {}
+  {{- end }}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: {{ $settings.package }}
+  namespace: {{ default $.Release.Namespace $settings.namespace }}
+spec:
+  name: {{ $settings.package }}
+  channel: {{ required (printf "operators.%s.channel is required when installing the operator" $component) $settings.channel | quote }}
+  source: {{ $.Values.operators.catalog.source }}
+  sourceNamespace: {{ $.Values.operators.catalog.namespace }}
+  installPlanApproval: {{ $.Values.operators.installPlanApproval }}
+{{- end }}
+{{- end }}

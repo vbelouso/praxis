@@ -1,3 +1,6 @@
+application:
+  enabled: true
+
 # Supply immutable image tags or digests for your registry.
 images:
   praxis: ""
@@ -49,3 +52,43 @@ test:
   captureTokens: false
   timeoutSeconds: 600
   backoffLimit: 2
+
+# Install only Operators that the cluster does not already provide.
+operators:
+  identity:
+    enabled: false
+    namespace: zero-trust-workload-identity-manager
+    package: openshift-zero-trust-workload-identity-manager
+    channel: stable-v1
+  rhbk:
+    enabled: false
+    namespace: "" # Defaults to the Helm release namespace.
+    package: rhbk-operator
+    # Select a channel offered by the cluster's Red Hat operator catalog.
+    channel: ""
+  catalog:
+    source: redhat-operators
+    namespace: openshift-marketplace
+  installPlanApproval: Automatic
+
+# Enable services only after their Operator CRDs and controllers are ready.
+prerequisites:
+  identity:
+    enabled: false
+    trustDomain: ""
+    clusterName: workflow-delegation
+    jwtIssuer: ""
+    storageClass: ""
+    storageSize: 5Gi
+  rhbk:
+    enabled: false
+    # Leave empty to use the installed Operator's matching RHBK image.
+    image: ""
+    hostname: ""
+    features:
+      - spiffe
+    database:
+      image: registry.redhat.io/rhel9/postgresql-16:latest
+      existingSecret: rhbk-database
+      storageClass: ""
+      storageSize: 2Gi

@@ -5,16 +5,11 @@ IMAGE_REPOSITORY ?= praxis-workflow-delegation
 IMAGE ?= $(if $(QUAY_NAMESPACE),$(QUAY_REGISTRY)/$(QUAY_NAMESPACE)/$(IMAGE_REPOSITORY),$(IMAGE_REPOSITORY))
 TAG ?= dev
 
-CONTAINERFILE := extensions/workflow-delegation-filter/tests/e2e/openshift/Containerfile.workflow-delegation
+CONTAINERFILE := Containerfile
 RUNTIME_MANIFEST := .build/runtime/Cargo.toml
-RUNTIME_LOCK := .build/runtime/Cargo.lock
-
-ifeq ($(strip $(CONTAINER_ENGINE)),)
-$(error Podman or Docker is required; install one or set CONTAINER_ENGINE)
-endif
 
 .DEFAULT_GOAL := help
-.PHONY: help binary prepare-container container-image image
+.PHONY: help binary check-container-engine prepare-container container-image image
 
 help: ## Display available targets
 	@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*## "}; {printf "\033[1;36m%-24s\033[0m %s\n", $$1, $$2}'
@@ -24,13 +19,17 @@ help: ## Display available targets
 binary: ## Build target/debug/praxis locally
 	python3 scripts/build-praxis.py
 
+check-container-engine:
+	@test -n "$(CONTAINER_ENGINE)" || { \
+	  echo "Podman or Docker is required; install one or set CONTAINER_ENGINE" >&2; \
+	  exit 1; \
+	}
+
 prepare-container: ## Prepare Praxis source and lockfile for an image build
 	python3 scripts/build-praxis.py --prepare-only
-	@if [ ! -f "$(RUNTIME_LOCK)" ]; then \
-	  cargo generate-lockfile --manifest-path "$(RUNTIME_MANIFEST)"; \
-	fi
+	cargo metadata --manifest-path "$(RUNTIME_MANIFEST)" --format-version 1 > /dev/null
 
-container-image: prepare-container ## Build the container image locally
+container-image: check-container-engine prepare-container ## Build the container image locally
 	$(CONTAINER_ENGINE) build \
 	  -f "$(CONTAINERFILE)" \
 	  -t "$(IMAGE):$(TAG)" \

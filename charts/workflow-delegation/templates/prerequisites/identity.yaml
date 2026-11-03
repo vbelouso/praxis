@@ -1,11 +1,11 @@
-{{- if .Values.identity.enabled }}
+{{- if .Values.prerequisites.identity.enabled }}
 apiVersion: operator.openshift.io/v1alpha1
 kind: ZeroTrustWorkloadIdentityManager
 metadata:
   name: cluster
 spec:
-  trustDomain: {{ required "identity.trustDomain is required" .Values.identity.trustDomain | quote }}
-  clusterName: {{ .Values.identity.clusterName | quote }}
+  trustDomain: {{ required "prerequisites.identity.trustDomain is required" .Values.prerequisites.identity.trustDomain | quote }}
+  clusterName: {{ .Values.prerequisites.identity.clusterName | quote }}
   bundleConfigMap: spire-bundle
 ---
 apiVersion: operator.openshift.io/v1alpha1
@@ -14,11 +14,11 @@ metadata:
   name: cluster
 spec:
   logLevel: info
-  jwtIssuer: {{ required "identity.jwtIssuer is required" .Values.identity.jwtIssuer | quote }}
+  jwtIssuer: {{ required "prerequisites.identity.jwtIssuer is required" .Values.prerequisites.identity.jwtIssuer | quote }}
   persistence:
-    size: {{ .Values.identity.storageSize }}
+    size: {{ .Values.prerequisites.identity.storageSize }}
     accessMode: ReadWriteOnce
-    {{- with .Values.identity.storageClass }}
+    {{- with .Values.prerequisites.identity.storageClass }}
     storageClass: {{ . | quote }}
     {{- end }}
 ---
@@ -43,5 +43,5 @@ kind: SpireOIDCDiscoveryProvider
 metadata:
   name: cluster
 spec:
-  jwtIssuer: {{ .Values.identity.jwtIssuer | quote }}
+  jwtIssuer: {{ .Values.prerequisites.identity.jwtIssuer | quote }}
 {{- end }}

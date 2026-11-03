@@ -70,7 +70,7 @@ RHBK must permit introspection, refresh-token use, and Standard Token Exchange f
 
 ## Production Storage and Coordination
 
-Production hosts must provide durable `DelegationStore` and `CredentialStore` implementations through `DelegationManager`. Protect renewable credentials with the deployment's secret-storage controls. The included YAML factory and example host use in-memory stores for integration validation. This mode requires `test_only_in_memory_storage: true` and loses state after restart or pipeline reload.
+Production hosts must provide durable `DelegationStore` and `CredentialStore` implementations through `DelegationManager`. Protect renewable credentials with the deployment's secret-storage controls. The included YAML factory uses in-memory stores for integration validation. This mode requires `test_only_in_memory_storage: true` and loses state after restart or pipeline reload.
 
 The manager's mutex serializes operations within one instance. A deployment with multiple manager instances must route each session to one active instance or provide equivalent refresh-token coordination. The store interfaces do not provide distributed locking, high availability, transactions, or secret encryption.
 
@@ -80,4 +80,4 @@ RHBK controls renewable credential lifetime. If RHBK rejects a refresh, ACQUIRE 
 
 Malformed lifecycle context returns 400. Missing or invalid caller JWT-SVIDs return 401. Session and policy denials return 403. Workload API, RHBK, and storage failures return 503.
 
-The lifecycle tests use a fake authorization server and in-memory stores. The OpenShift integration test exercises SPIFFE validation, RHBK exchange and refresh, target credential injection, and revocation. Refer to the [integration test guide](tests/e2e/openshift/README.md) for its environment requirements.
+The lifecycle tests use a fake authorization server and in-memory stores. The OpenShift integration test exercises SPIFFE validation, RHBK exchange and refresh, target credential injection, and revocation. Refer to the [OpenShift demo guide](../../demo/openshift/README.md) for its environment requirements.

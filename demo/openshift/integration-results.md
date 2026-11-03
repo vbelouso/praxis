@@ -14,4 +14,4 @@ The integration caller and Agents are test workloads. The run validates the conf
 
 The Helm acceptance environment can record raw Bearer credentials when `test.captureTokens=true`. Keep that option disabled for ordinary runs. The default evidence contains decoded claims and correlation identifiers without raw token values.
 
-The Helm charts passed local linting and rendering. The recorded live run does not validate the Helm installation path.
+The Helm chart passed local linting and rendering. The recorded live run does not validate the Helm installation path.

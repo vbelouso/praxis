@@ -1,3 +1,4 @@
+{{- if .Values.application.enabled }}
 {{- $root := . -}}
 {{- range $role := list "praxis" "orchestrator" "agent-a" "agent-b" "acme-agent" }}
 ---
@@ -142,4 +143,6 @@ spec:
     insecureEdgeTerminationPolicy: Redirect
 {{- end }}
 {{- end }}
+{{- end }}
+
 {{- end }}

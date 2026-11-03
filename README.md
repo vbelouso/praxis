@@ -4,6 +4,17 @@ Praxis Workflow Delegation is a production extension for long-running workflow a
 
 The extension provides INITIATE, ACQUIRE, and REVOKE operations. An initiating access token establishes renewable authorization. Later requests can continue after that token expires, subject to the authorization server's renewable credential policy.
 
+## Repository Components
+
+Choose the component for your deployment or development task:
+
+| Component | Purpose | Instructions |
+| --- | --- | --- |
+| `extensions/workflow-delegation-filter` | Rust filter crate and lifecycle tests | [Extension reference](extensions/workflow-delegation-filter/README.md) |
+| `integration`, `scripts`, and `Containerfile` | Standard Praxis build and local execution with the extension | [Local Praxis integration](integration/README.md) |
+| `charts/workflow-delegation` | OpenShift demo installation with optional prerequisites | [Chart installation](charts/workflow-delegation/README.md) |
+| `demo` | ACME workload image and live acceptance tools | [Demo guide](demo/README.md) |
+
 ## Integrating the Extension
 
 The extension is a Rust crate discovered by the standard Praxis server at build time. Its configured filter name is `workflow_delegation`.
@@ -58,7 +69,7 @@ PRAXIS_TEST_BINARY=target/debug/praxis \
 
 The lifecycle tests verify session creation, renewable-state continuation, refresh rotation, policy enforcement, storage errors, and revocation. The pipeline tests verify credential injection and revocation without additional pipeline extensions, and reject unauthenticated requests. The live Workload API test requires SPIFFE credentials and is ignored by default.
 
-For a live multi-service integration run, use the [Helm installation guide](extensions/workflow-delegation-filter/tests/e2e/openshift/README.md). Reuse existing RHBK and SPIFFE services, or install missing prerequisites with the optional charts. Run `helm test` to start the ACME Agent acceptance flow.
+For a live multi-service integration run, use the [Helm installation guide](charts/workflow-delegation/README.md). Reuse existing RHBK and SPIFFE services, or install missing prerequisites with optional chart components. Run `helm test` to start the ACME Agent acceptance flow.
 
 ## Configuring and Using the Lifecycle
 

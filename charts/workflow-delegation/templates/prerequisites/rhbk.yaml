@@ -1,33 +1,30 @@
-{{- if .Values.rhbk.enabled }}
-{{- if gt (len .Release.Name) 40 }}
-{{- fail "release name must be at most 40 characters" }}
-{{- end }}
+{{- if .Values.prerequisites.rhbk.enabled }}
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: Keycloak
 metadata:
   name: {{ .Release.Name }}-rhbk
 spec:
   instances: 1
-  {{- with .Values.rhbk.image }}
+  {{- with .Values.prerequisites.rhbk.image }}
   image: {{ . | quote }}
   {{- end }}
   features:
     enabled:
-      {{- toYaml .Values.rhbk.features | nindent 6 }}
+      {{- toYaml .Values.prerequisites.rhbk.features | nindent 6 }}
   db:
     vendor: postgres
     host: {{ .Release.Name }}-postgres
     database: keycloak
     usernameSecret:
-      name: {{ .Values.rhbk.database.existingSecret }}
+      name: {{ .Values.prerequisites.rhbk.database.existingSecret }}
       key: username
     passwordSecret:
-      name: {{ .Values.rhbk.database.existingSecret }}
+      name: {{ .Values.prerequisites.rhbk.database.existingSecret }}
       key: password
   http:
     httpEnabled: true
   hostname:
-    hostname: {{ printf "https://%s" (required "rhbk.hostname is required" .Values.rhbk.hostname) | quote }}
+    hostname: {{ printf "https://%s" (required "prerequisites.rhbk.hostname is required" .Values.prerequisites.rhbk.hostname) | quote }}
   proxy:
     headers: xforwarded
   ingress:
@@ -42,7 +39,7 @@ kind: Route
 metadata:
   name: {{ .Release.Name }}-rhbk
 spec:
-  host: {{ .Values.rhbk.hostname | quote }}
+  host: {{ .Values.prerequisites.rhbk.hostname | quote }}
   to:
     kind: Service
     name: {{ .Release.Name }}-rhbk-service
@@ -76,19 +73,19 @@ spec:
       {{- end }}
       containers:
         - name: postgres
-          image: {{ .Values.rhbk.database.image | quote }}
+          image: {{ .Values.prerequisites.rhbk.database.image | quote }}
           env:
             - name: POSTGRESQL_DATABASE
               value: keycloak
             - name: POSTGRESQL_USER
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.rhbk.database.existingSecret }}
+                  name: {{ .Values.prerequisites.rhbk.database.existingSecret }}
                   key: username
             - name: POSTGRESQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.rhbk.database.existingSecret }}
+                  name: {{ .Values.prerequisites.rhbk.database.existingSecret }}
                   key: password
           ports:
             - name: postgres
@@ -119,8 +116,8 @@ spec:
         accessModes: [ReadWriteOnce]
         resources:
           requests:
-            storage: {{ .Values.rhbk.database.storageSize }}
-        {{- with .Values.rhbk.database.storageClass }}
+            storage: {{ .Values.prerequisites.rhbk.database.storageSize }}
+        {{- with .Values.prerequisites.rhbk.database.storageClass }}
         storageClassName: {{ . | quote }}
         {{- end }}
 ---

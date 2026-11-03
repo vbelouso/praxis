@@ -1,3 +1,4 @@
+{{- if .Values.application.enabled }}
 {{- if .Values.rhbk.bootstrap.enabled }}
 apiVersion: v1
 kind: ConfigMap
@@ -81,4 +82,6 @@ spec:
         - name: bootstrap
           configMap:
             name: {{ include "wd.name" . }}-bootstrap
+{{- end }}
+
 {{- end }}

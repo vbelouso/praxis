@@ -1,3 +1,4 @@
+{{- if .Values.application.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -86,3 +87,5 @@ spec:
             {{- include "wd.security" . | nindent 12 }}
       volumes:
         {{- include "wd.spiffeVolume" . | nindent 8 }}
+
+{{- end }}

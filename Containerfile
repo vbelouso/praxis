@@ -28,7 +28,7 @@ WORKDIR /src
 COPY extensions extensions
 COPY .build/runtime .build/runtime
 
-# Use dedicated cache IDs for this integration image. Refresh source timestamps
+# Use dedicated cache IDs for this runtime image. Refresh source timestamps
 # so a cached target cannot hide changed local or dependency source files.
 RUN --mount=type=cache,id=workflow-delegation-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=workflow-delegation-target,target=/src/target,sharing=locked \
@@ -44,7 +44,7 @@ RUN --mount=type=cache,id=workflow-delegation-registry,target=/usr/local/cargo/r
 FROM alpine:3.24
 
 LABEL org.opencontainers.image.source="https://github.com/vbelouso/praxis" \
-    org.opencontainers.image.description="Praxis workflow delegation integration test" \
+    org.opencontainers.image.description="Praxis with workflow delegation" \
     org.opencontainers.image.licenses="Apache-2.0"
 
 # Install runtime dependencies:

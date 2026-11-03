@@ -4,7 +4,7 @@
 set -euo pipefail
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../../../../.." && pwd)"
+readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../.." && pwd)"
 readonly RELEASE="${HELM_RELEASE:-workflow}"
 readonly NAMESPACE="${E2E_NAMESPACE:-workflow-delegation}"
 readonly CONTEXT="${E2E_CONTEXT:-$(oc config current-context)}"

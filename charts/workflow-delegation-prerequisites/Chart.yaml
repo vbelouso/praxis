@@ -1,6 +1,0 @@
-apiVersion: v2
-name: workflow-delegation-prerequisites
-description: Optional RHBK and SPIFFE services for workflow delegation integration
-type: application
-version: 0.1.0
-appVersion: "0.7.4"
