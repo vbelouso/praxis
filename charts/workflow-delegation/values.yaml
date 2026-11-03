@@ -1,0 +1,51 @@
+# Supply immutable image tags or digests for your registry.
+images:
+  praxis: ""
+  app: ""
+  bootstrap: registry.access.redhat.com/ubi9/python-312:latest
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+appsDomain: ""
+route:
+  praxisHost: ""
+  orchestratorHost: ""
+spiffe:
+  trustDomain: ""
+  audience: praxis-workflow-delegation
+  csiDriver: csi.spiffe.io
+  socketPath: /spiffe-workload-api/spire-agent.sock
+  registration:
+    waitSeconds: 120
+    create: false
+    className: zero-trust-workload-identity-manager-spire
+rhbk:
+  # HTTPS base URL, without /realms or a trailing slash.
+  baseUrl: ""
+  realm: workflow-delegation
+  requesterClientId: workflow-delegation
+  bundleEndpoint: ""
+  bootstrap:
+    enabled: true
+    adminSecret: rhbk-admin
+    usernameKey: username
+    passwordKey: password
+    adminRealm: master
+    adminClientId: admin-cli
+caller:
+  accessTokenLifetimeSeconds: 120
+  clientId: acme-agent
+  existingSecret: workflow-caller
+  usernameKey: username
+  passwordKey: password
+executionTokenLifetimeSeconds: 45
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+test:
+  captureTokens: false
+  timeoutSeconds: 600
+  backoffLimit: 2

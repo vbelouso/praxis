@@ -1,0 +1,6 @@
+apiVersion: v2
+name: workflow-delegation
+description: OpenShift integration environment for Praxis workflow delegation
+type: application
+version: 0.1.0
+appVersion: "0.7.4"

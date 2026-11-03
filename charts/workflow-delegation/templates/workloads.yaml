@@ -1,0 +1,145 @@
+{{- $root := . -}}
+{{- range $role := list "praxis" "orchestrator" "agent-a" "agent-b" "acme-agent" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "wd.name" $root }}-{{ $role }}
+  labels:
+    {{- include "wd.labels" $root | nindent 4 }}
+automountServiceAccountToken: false
+{{- with $root.Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- if ne $role "acme-agent" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "wd.name" $root }}-{{ $role }}
+  labels:
+    {{- include "wd.labels" $root | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name | quote }}
+      app.kubernetes.io/component: {{ $role }}
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $role }}
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/config.yaml") $root | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "wd.name" $root }}-{{ $role }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $role }}
+          image: {{ ternary $root.Values.images.praxis $root.Values.images.app (eq $role "praxis") | quote }}
+          imagePullPolicy: {{ $root.Values.images.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          {{- if eq $role "orchestrator" }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "wd.name" $root }}-orchestrator
+          {{- end }}
+          env:
+            - name: E2E_CAPTURE_TOKENS
+              value: {{ $root.Values.test.captureTokens | quote }}
+            {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
+            {{- else }}
+            - name: APP_ROLE
+              value: {{ $role }}
+            {{- $prefix := upper (replace "-" "_" $role) }}
+            - name: {{ $prefix }}_OAUTH_ISSUER
+              value: {{ include "wd.issuer" $root | quote }}
+            - name: {{ $prefix }}_OAUTH_AUDIENCE
+              value: {{ $role }}
+            - name: {{ $prefix }}_JWKS_URL
+              value: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" $root) | quote }}
+            - name: {{ $prefix }}_REQUIRED_SCOPE
+              value: agent.invoke
+            - name: {{ $prefix }}_PUBLIC_URL
+              value: {{ printf "https://%s/%s" (include "wd.praxisHost" $root) $role | quote }}
+            {{- end }}
+          {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
+          volumeMounts:
+            {{- include "wd.spiffeMount" $root | nindent 12 }}
+            {{- if eq $role "praxis" }}
+            - name: config
+              mountPath: /etc/praxis
+              readOnly: true
+            {{- end }}
+          {{- end }}
+          readinessProbe:
+            {{- if eq $role "praxis" }}
+            tcpSocket:
+              port: http
+            {{- else }}
+            httpGet:
+              path: /healthz
+              port: http
+            {{- end }}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml $root.Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" $root | nindent 12 }}
+      {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
+      volumes:
+        {{- include "wd.spiffeVolume" $root | nindent 8 }}
+        {{- if eq $role "praxis" }}
+        - name: config
+          configMap:
+            name: {{ include "wd.name" $root }}-config
+            items:
+              - key: praxis.yaml
+                path: config.yaml
+        {{- end }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "wd.name" $root }}-{{ $role }}
+  labels:
+    {{- include "wd.labels" $root | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ $root.Release.Name | quote }}
+    app.kubernetes.io/component: {{ $role }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- if or (eq $role "praxis") (eq $role "orchestrator") }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "wd.name" $root }}-{{ $role }}
+  labels:
+    {{- include "wd.labels" $root | nindent 4 }}
+spec:
+  host: {{ ternary (include "wd.praxisHost" $root) (include "wd.orchestratorHost" $root) (eq $role "praxis") | quote }}
+  to:
+    kind: Service
+    name: {{ include "wd.name" $root }}-{{ $role }}
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+{{- end }}
+{{- end }}
+{{- end }}

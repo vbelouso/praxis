@@ -1,0 +1,152 @@
+{
+  "realm": "{{ .Values.rhbk.realm }}",
+  "enabled": true,
+  "sslRequired": "all",
+  "attributes": {
+    "CreateDefaultClientScopes": "true"
+  },
+  "identityProviders": [
+    {
+      "alias": "spiffe",
+      "providerId": "spiffe",
+      "enabled": true,
+      "config": {
+        "trustDomain": "spiffe://{{ .Values.spiffe.trustDomain }}",
+        "bundleEndpoint": "{{ .Values.rhbk.bundleEndpoint }}"
+      }
+    }
+  ],
+  "clientScopes": [
+    {
+      "name": "agent.invoke",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      }
+    },
+    {
+      "name": "diagnostics.read",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      }
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "{{ .Values.rhbk.requesterClientId }}",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "federated-jwt",
+      "serviceAccountsEnabled": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "fullScopeAllowed": true,
+      "defaultClientScopes": [
+        "basic",
+        "agent.invoke",
+        "roles",
+        "profile",
+        "email"
+      ],
+      "protocolMappers": [
+        {
+          "name": "continuation-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "{{ .Values.rhbk.requesterClientId }}",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "target-audience-agent-a",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "agent-a",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "target-audience-agent-b",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "agent-b",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "attributes": {
+        "jwt.credential.issuer": "spiffe",
+        "jwt.credential.sub": "spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ include "wd.name" . }}-praxis",
+        "standard.token.exchange.enabled": "true",
+        "standard.token.exchange.enableRefreshRequestedTokenType": "SAME_SESSION"
+      }
+    },
+    {
+      "clientId": "agent-a",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true
+    },
+    {
+      "clientId": "agent-b",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true
+    },
+    {
+      "clientId": "{{ .Values.caller.clientId }}",
+      "attributes": {"access.token.lifespan": "{{ .Values.caller.accessTokenLifetimeSeconds }}"},
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "defaultClientScopes": [
+        "basic",
+        "agent.invoke",
+        "profile"
+      ],
+      "protocolMappers": [
+        {
+          "name": "praxis-requester-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "{{ .Values.rhbk.requesterClientId }}",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "accessTokenLifespan": {{ .Values.executionTokenLifetimeSeconds }},
+  "ssoSessionIdleTimeout": 3600,
+  "ssoSessionMaxLifespan": 7200
+}

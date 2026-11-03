@@ -1,0 +1,8 @@
+Run the live workflow acceptance test:
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --logs --timeout 15m
+
+Inspect the acceptance Job:
+  oc logs job/{{ include "wd.name" . }}-acme-agent --namespace {{ .Release.Namespace }}
+
+This integration environment uses restart-destructive session stores.
+Uninstalling the release does not delete the RHBK realm or supplied Secrets.

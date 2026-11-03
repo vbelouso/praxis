@@ -1,0 +1,140 @@
+{{- if .Values.rhbk.enabled }}
+{{- if gt (len .Release.Name) 40 }}
+{{- fail "release name must be at most 40 characters" }}
+{{- end }}
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: Keycloak
+metadata:
+  name: {{ .Release.Name }}-rhbk
+spec:
+  instances: 1
+  {{- with .Values.rhbk.image }}
+  image: {{ . | quote }}
+  {{- end }}
+  features:
+    enabled:
+      {{- toYaml .Values.rhbk.features | nindent 6 }}
+  db:
+    vendor: postgres
+    host: {{ .Release.Name }}-postgres
+    database: keycloak
+    usernameSecret:
+      name: {{ .Values.rhbk.database.existingSecret }}
+      key: username
+    passwordSecret:
+      name: {{ .Values.rhbk.database.existingSecret }}
+      key: password
+  http:
+    httpEnabled: true
+  hostname:
+    hostname: {{ printf "https://%s" (required "rhbk.hostname is required" .Values.rhbk.hostname) | quote }}
+  proxy:
+    headers: xforwarded
+  ingress:
+    enabled: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ .Release.Name }}-rhbk
+spec:
+  host: {{ .Values.rhbk.hostname | quote }}
+  to:
+    kind: Service
+    name: {{ .Release.Name }}-rhbk-service
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  serviceName: {{ .Release.Name }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: postgres
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: postgres
+          image: {{ .Values.rhbk.database.image | quote }}
+          env:
+            - name: POSTGRESQL_DATABASE
+              value: keycloak
+            - name: POSTGRESQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.rhbk.database.existingSecret }}
+                  key: username
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.rhbk.database.existingSecret }}
+                  key: password
+          ports:
+            - name: postgres
+              containerPort: 5432
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/pgsql/data
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, "127.0.0.1", -p, "5432"]
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.rhbk.database.storageSize }}
+        {{- with .Values.rhbk.database.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-postgres
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+{{- end }}

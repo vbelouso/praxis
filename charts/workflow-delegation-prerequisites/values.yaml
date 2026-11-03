@@ -1,0 +1,21 @@
+# The relevant operators and CRDs must already be ready.
+identity:
+  enabled: false
+  trustDomain: ""
+  clusterName: workflow-delegation
+  jwtIssuer: ""
+  storageClass: ""
+  storageSize: 5Gi
+rhbk:
+  enabled: false
+  # Leave empty to use the installed Operator's matching RHBK image.
+  image: ""
+  hostname: ""
+  features:
+    - spiffe
+  database:
+    image: registry.redhat.io/rhel9/postgresql-16:latest
+    existingSecret: rhbk-database
+    storageClass: ""
+    storageSize: 2Gi
+imagePullSecrets: []

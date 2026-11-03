@@ -166,6 +166,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     here = pathlib.Path(__file__).resolve().parent
     parser.add_argument("--evidence", type=pathlib.Path, default=here.parent / "evidence")
+    parser.add_argument("--requester-client-id", default="workflow-delegation",
+                        help="expected RHBK requester client ID (azp)")
     parser.add_argument("--offline", action="store_true", help="skip live JWKS fetch")
     parser.add_argument("--tamper", help="corrupt one input to prove a check fires")
     parser.add_argument("--list-tampers", action="store_true")
@@ -234,7 +236,7 @@ def main():
                      f"{subject} vs root {root}")
     for name, token in agents.items():
         azp = token["claims"].get("azp")
-        report.check(f"{name} minted for the requester (azp)", azp == "rh-orchestrator", f"azp={azp}")
+        report.check(f"{name} minted for the requester (azp)", azp == args.requester_client_id, f"azp={azp}")
 
     print(f"\n{BOLD}4. The point of the PoC — did delegation outlive Token_A?{RESET}")
     root_exp = token_a["claims"]["exp"]

@@ -84,3 +84,7 @@ Protect credential writes and coordinate refresh-token rotation for each session
 Place `workflow_delegation` after the router and before load balancing. Routing selects the target cluster before delegation policy runs. Route the control paths through the same chain. Refer to [workflow-delegation.yaml](workflow-delegation.yaml) for the configuration shape.
 
 The extension crate includes HTTP pipeline tests for credential injection, header removal, revocation, and unauthenticated requests. The Python smoke test verifies filter auto-discovery in the standard Praxis executable.
+
+## Installing on OpenShift
+
+The [Helm installation guide](../extensions/workflow-delegation-filter/tests/e2e/openshift/README.md) covers existing-instance reuse, optional Operator and service installation, realm setup, and the ACME acceptance Job. Configure the image references and identity endpoints in Helm values. Supply administrator and caller credentials through existing Kubernetes Secrets.

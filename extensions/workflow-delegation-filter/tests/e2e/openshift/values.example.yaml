@@ -1,0 +1,20 @@
+# Copy this file outside the repository and replace environment-specific values.
+images:
+  praxis: quay.io/acme/praxis-workflow-delegation:dev
+  app: quay.io/acme/workflow-delegation-a2a:dev
+imagePullSecrets: []
+appsDomain: apps.cluster.acme.example
+spiffe:
+  trustDomain: apps.cluster.acme.example
+  # Enable only if the cluster has no registration policy for these workloads.
+  registration:
+    create: false
+rhbk:
+  baseUrl: https://sso.apps.cluster.acme.example
+  realm: workflow-delegation
+  bundleEndpoint: https://oidc-discovery.apps.cluster.acme.example/keys
+  bootstrap:
+    enabled: true
+    adminSecret: rhbk-admin
+caller:
+  existingSecret: workflow-caller

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "executionTokenLifetimeSeconds": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 300
+    },
+    "rhbk": {
+      "type": "object",
+      "properties": {
+        "realm": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "requesterClientId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "baseUrl": {
+          "type": "string",
+          "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)*$"
+        },
+        "bundleEndpoint": {
+          "type": "string",
+          "pattern": "^$|https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)*$"
+        }
+      }
+    },
+    "caller": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,62}$"
+        },
+        "accessTokenLifetimeSeconds": {
+          "type": "integer",
+          "minimum": 90,
+          "maximum": 300
+        }
+      }
+    },
+    "test": {
+      "type": "object",
+      "properties": {
+        "backoffLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 120,
+          "maximum": 3600
+        }
+      }
+    },
+    "spiffe": {
+      "type": "object",
+      "properties": {
+        "trustDomain": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$"
+        },
+        "registration": {
+          "type": "object",
+          "properties": {
+            "waitSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 240
+            }
+          }
+        }
+      }
+    }
+  }
+}

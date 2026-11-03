@@ -1,0 +1,47 @@
+{{- if .Values.identity.enabled }}
+apiVersion: operator.openshift.io/v1alpha1
+kind: ZeroTrustWorkloadIdentityManager
+metadata:
+  name: cluster
+spec:
+  trustDomain: {{ required "identity.trustDomain is required" .Values.identity.trustDomain | quote }}
+  clusterName: {{ .Values.identity.clusterName | quote }}
+  bundleConfigMap: spire-bundle
+---
+apiVersion: operator.openshift.io/v1alpha1
+kind: SpireServer
+metadata:
+  name: cluster
+spec:
+  logLevel: info
+  jwtIssuer: {{ required "identity.jwtIssuer is required" .Values.identity.jwtIssuer | quote }}
+  persistence:
+    size: {{ .Values.identity.storageSize }}
+    accessMode: ReadWriteOnce
+    {{- with .Values.identity.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+---
+apiVersion: operator.openshift.io/v1alpha1
+kind: SpireAgent
+metadata:
+  name: cluster
+spec:
+  logLevel: info
+  socketPath: /run/spire/agent-sockets
+---
+apiVersion: operator.openshift.io/v1alpha1
+kind: SpiffeCSIDriver
+metadata:
+  name: cluster
+spec:
+  agentSocketPath: /run/spire/agent-sockets
+  pluginName: csi.spiffe.io
+---
+apiVersion: operator.openshift.io/v1alpha1
+kind: SpireOIDCDiscoveryProvider
+metadata:
+  name: cluster
+spec:
+  jwtIssuer: {{ .Values.identity.jwtIssuer | quote }}
+{{- end }}

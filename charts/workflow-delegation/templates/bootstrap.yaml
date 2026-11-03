@@ -1,0 +1,84 @@
+{{- if .Values.rhbk.bootstrap.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "wd.name" . }}-bootstrap
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+data:
+  realm.json: |
+    {{- tpl (.Files.Get "files/realm.json") . | nindent 4 }}
+  bootstrap.py: |
+    {{- .Files.Get "files/bootstrap.py" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "wd.name" . }}-bootstrap
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: bootstrap
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: {{ .Values.images.bootstrap | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [python3, /bootstrap/bootstrap.py]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: RHBK_BASE_URL
+              value: {{ .Values.rhbk.baseUrl | quote }}
+            - name: RHBK_ADMIN_REALM
+              value: {{ .Values.rhbk.bootstrap.adminRealm | quote }}
+            - name: RHBK_ADMIN_CLIENT_ID
+              value: {{ .Values.rhbk.bootstrap.adminClientId | quote }}
+            - name: REALM_OWNER
+              value: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+            {{- range $name, $key := dict "ADMIN_USERNAME" .Values.rhbk.bootstrap.usernameKey "ADMIN_PASSWORD" .Values.rhbk.bootstrap.passwordKey }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.rhbk.bootstrap.adminSecret | quote }}
+                  key: {{ $key | quote }}
+            {{- end }}
+            {{- range $name, $key := dict "CALLER_USERNAME" .Values.caller.usernameKey "CALLER_PASSWORD" .Values.caller.passwordKey }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.caller.existingSecret | quote }}
+                  key: {{ $key | quote }}
+            {{- end }}
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /bootstrap
+              readOnly: true
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+      volumes:
+        - name: bootstrap
+          configMap:
+            name: {{ include "wd.name" . }}-bootstrap
+{{- end }}

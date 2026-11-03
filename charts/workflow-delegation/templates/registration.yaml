@@ -1,0 +1,17 @@
+{{- if .Values.spiffe.registration.create }}
+apiVersion: spire.spiffe.io/v1alpha1
+kind: ClusterSPIFFEID
+metadata:
+  name: {{ include "wd.name" . }}-{{ .Release.Namespace }}
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  className: {{ .Values.spiffe.registration.className | quote }}
+  spiffeIDTemplate: {{ printf "spiffe://%s/ns/%s/sa/{{ .PodSpec.ServiceAccountName }}" .Values.spiffe.trustDomain .Release.Namespace | quote }}
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+{{- end }}

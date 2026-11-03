@@ -15,7 +15,7 @@ PRAXIS_TEST_BINARY=target/debug/praxis \
   python3 -m unittest discover -s tests -p 'test_*.py'
 ```
 
-The live SPIFFE Workload API test requires a configured socket and JWT-SVID. The OpenShift integration test requires the cluster, RHBK, SPIFFE, and image-registry resources described in the [integration test guide](tests/e2e/openshift/README.md). A recorded run is documented in [OpenShift integration results](tests/e2e/openshift/integration-results.md).
+The live SPIFFE Workload API test requires a configured socket and JWT-SVID. The [Helm installation guide](tests/e2e/openshift/README.md) covers the OpenShift environment, optional prerequisites, and the `helm test` acceptance Job. A recorded run is documented in [OpenShift integration results](tests/e2e/openshift/integration-results.md).
 
 ## Local Validation Results
 
@@ -38,3 +38,7 @@ docker buildx build --check \
 ```
 
 A full container build and live OpenShift, RHBK, and SPIFFE workflow were not repeated for these changes.
+
+## Helm Chart Validation
+
+Run `helm lint --strict` and `helm template` with deployment-specific values before installation. The application, prerequisite, and Operator charts passed local linting and rendering. No live cluster installation or acceptance flow has been run for these charts.

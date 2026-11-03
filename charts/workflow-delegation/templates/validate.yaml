@@ -1,0 +1,24 @@
+{{- if gt (len .Release.Name) 40 -}}
+{{- fail "release name must be at most 40 characters" -}}
+{{- end -}}
+{{- $_ := required "images.praxis is required" .Values.images.praxis -}}
+{{- $_ := required "images.app is required" .Values.images.app -}}
+{{- $_ := required "spiffe.trustDomain is required" .Values.spiffe.trustDomain -}}
+{{- if contains "://" .Values.spiffe.trustDomain -}}
+{{- fail "spiffe.trustDomain must be a domain without spiffe://" -}}
+{{- end -}}
+{{- if not (regexMatch "^https://[^/?#@]+(/[^?#]*)?$" .Values.rhbk.baseUrl) -}}
+{{- fail "rhbk.baseUrl must be HTTPS without credentials, query, or fragment" -}}
+{{- end -}}
+{{- if hasSuffix "/" .Values.rhbk.baseUrl -}}
+{{- fail "rhbk.baseUrl must not have a trailing slash" -}}
+{{- end -}}
+{{- if and (empty .Values.appsDomain) (or (empty .Values.route.praxisHost) (empty .Values.route.orchestratorHost)) -}}
+{{- fail "set appsDomain or both route hosts" -}}
+{{- end -}}
+{{- if .Values.rhbk.bootstrap.enabled -}}
+{{- $_ := required "rhbk.bootstrap.adminSecret is required" .Values.rhbk.bootstrap.adminSecret -}}
+{{- if not (hasPrefix "https://" .Values.rhbk.bundleEndpoint) -}}
+{{- fail "rhbk.bundleEndpoint must be HTTPS when bootstrap is enabled" -}}
+{{- end -}}
+{{- end -}}

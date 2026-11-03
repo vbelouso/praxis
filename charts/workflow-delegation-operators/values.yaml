@@ -1,0 +1,16 @@
+# Install only operators that the cluster does not already provide.
+identity:
+  enabled: false
+  namespace: zero-trust-workload-identity-manager
+  package: openshift-zero-trust-workload-identity-manager
+  channel: stable-v1
+rhbk:
+  enabled: false
+  namespace: workflow-delegation
+  package: rhbk-operator
+  # Select a channel offered by the cluster's Red Hat operator catalog.
+  channel: ""
+catalog:
+  source: redhat-operators
+  namespace: openshift-marketplace
+installPlanApproval: Automatic

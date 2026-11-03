@@ -1,0 +1,11 @@
+# Enable only operators that the cluster does not already provide.
+rhbk:
+  enabled: true
+  namespace: workflow-delegation
+  # Select from: oc get packagemanifest rhbk-operator -n openshift-marketplace
+  channel: ""
+identity:
+  enabled: false
+  namespace: zero-trust-workload-identity-manager
+  channel: stable-v1
+installPlanApproval: Automatic

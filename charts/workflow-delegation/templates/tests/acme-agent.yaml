@@ -1,0 +1,88 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "wd.name" . }}-acme-agent
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.test.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.test.timeoutSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: acme-agent
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "wd.name" . }}-acme-agent
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-for-spiffe
+          image: {{ .Values.images.app | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              remaining={{ .Values.spiffe.registration.waitSeconds }}
+              until /usr/local/bin/workflow-delegation-a2a-poc >/dev/null 2>&1; do
+                if [ "$remaining" -le 0 ]; then
+                  echo "ACME workload SPIFFE registration timed out" >&2
+                  exit 1
+                fi
+                sleep 2
+                remaining=$((remaining - 2))
+              done
+          env:
+            - name: APP_ROLE
+              value: workload-check
+            - name: WORKLOAD_CHECK_AUDIENCE
+              value: workflow-orchestrator
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
+          volumeMounts:
+            {{- include "wd.spiffeMount" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+      containers:
+        - name: acme-agent
+          image: {{ .Values.images.app | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: APP_ROLE
+              value: acme-agent
+            - name: E2E_CAPTURE_TOKENS
+              value: {{ .Values.test.captureTokens | quote }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
+            - name: SUBJECT_OAUTH_ISSUER
+              value: {{ include "wd.issuer" . | quote }}
+            - name: SUBJECT_OAUTH_AUDIENCE
+              value: {{ .Values.rhbk.requesterClientId | quote }}
+            - name: SUBJECT_OAUTH_JWKS_URL
+              value: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" .) | quote }}
+            - name: ORCHESTRATOR_PUBLIC_URL
+              value: {{ printf "https://%s" (include "wd.orchestratorHost" .) | quote }}
+            - name: E2E_SUBJECT_CLIENT_ID
+              value: {{ .Values.caller.clientId | quote }}
+            {{- range $name, $key := dict "E2E_SUBJECT_USERNAME" .Values.caller.usernameKey "E2E_SUBJECT_PASSWORD" .Values.caller.passwordKey }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.caller.existingSecret | quote }}
+                  key: {{ $key | quote }}
+            {{- end }}
+          volumeMounts:
+            {{- include "wd.spiffeMount" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+      volumes:
+        {{- include "wd.spiffeVolume" . | nindent 8 }}
