@@ -109,13 +109,13 @@ if [[ "${realm_is_poc_owned}" != true ]]; then
   run_stage "Verify the imported RHBK realm" \
     "${SCRIPT_DIR}/30c-rhbk-verify.sh"
 fi
-run_stage "Provision the ericsson-agent caller in RHBK" \
-  "${SCRIPT_DIR}/30e-rhbk-ericsson-agent.sh"
+run_stage "Provision the acme-agent caller in RHBK" \
+  "${SCRIPT_DIR}/30e-rhbk-acme-agent.sh"
 
 run_stage "Deploy Praxis, Orchestrator, and both Agents" \
   "${SCRIPT_DIR}/20-workloads.sh"
 run_stage "Check deployed routes and workloads" "${SCRIPT_DIR}/50-smoke.sh"
-run_stage "Run the ericsson-agent full delegation flow" \
+run_stage "Run the acme-agent full delegation flow" \
   "${SCRIPT_DIR}/60-full-a2a-flow.sh"
 run_stage "Save redacted acceptance evidence" \
   "${SCRIPT_DIR}/70-evidence.sh"

@@ -16,7 +16,7 @@ check_namespace
   --namespace "${E2E_NAMESPACE}" --ignore-not-found
 "${OC[@]}" delete route praxis workflow-orchestrator \
   --namespace "${E2E_NAMESPACE}" --ignore-not-found
-"${OC[@]}" delete jobs -l app.kubernetes.io/name=ericsson-agent \
+"${OC[@]}" delete jobs -l app.kubernetes.io/name=acme-agent \
   --namespace "${E2E_NAMESPACE}" --ignore-not-found
 "${OC[@]}" delete configmap praxis-config orchestrator-config \
   --namespace "${E2E_NAMESPACE}" --ignore-not-found
@@ -38,7 +38,7 @@ if [[ "${pull_secret_owner}" == workflow-delegation-poc ]]; then
     --namespace "${E2E_NAMESPACE}" --ignore-not-found
 fi
 "${OC[@]}" delete serviceaccount praxis-workflow-delegation \
-  workflow-orchestrator ericsson-agent agent-a agent-b \
+  workflow-orchestrator acme-agent agent-a agent-b \
   --namespace "${E2E_NAMESPACE}" \
   --ignore-not-found
 printf 'Removed named PoC workloads. Namespace, realm, and evidence remain.\n'

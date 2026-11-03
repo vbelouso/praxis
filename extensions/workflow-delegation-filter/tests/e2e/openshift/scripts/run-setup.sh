@@ -33,4 +33,4 @@ else
   "${SCRIPT_DIR}/30b-rhbk-import.sh"
   "${SCRIPT_DIR}/30c-rhbk-verify.sh"
 fi
-"${SCRIPT_DIR}/30e-rhbk-ericsson-agent.sh"
+"${SCRIPT_DIR}/30e-rhbk-acme-agent.sh"

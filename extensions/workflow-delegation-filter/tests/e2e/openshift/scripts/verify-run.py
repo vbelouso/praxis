@@ -79,12 +79,12 @@ class Report:
 
 def load(evidence_dir):
     """Read the trace document, hop trace and self-reported record."""
-    trace_doc = json.loads((evidence_dir / "latest-ericsson-agent-trace.json").read_text())
+    trace_doc = json.loads((evidence_dir / "latest-acme-agent-trace.json").read_text())
     log_dirs = sorted(evidence_dir.glob("logs-*"))
     if not log_dirs:
         sys.exit(f"no logs-* directory under {evidence_dir}")
     hops = json.loads((log_dirs[-1] / "trace.json").read_text())
-    record_path = evidence_dir / "latest-ericsson-agent-result.json"
+    record_path = evidence_dir / "latest-acme-agent-result.json"
     record = json.loads(record_path.read_text()) if record_path.exists() else {}
     return trace_doc, hops, record, log_dirs[-1]
 

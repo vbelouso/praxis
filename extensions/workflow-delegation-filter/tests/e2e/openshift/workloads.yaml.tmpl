@@ -17,7 +17,7 @@ imagePullSecrets:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: ericsson-agent
+  name: acme-agent
   namespace: "${E2E_NAMESPACE}"
 imagePullSecrets:
   - name: "${QUAY_PULL_SECRET_NAME}"

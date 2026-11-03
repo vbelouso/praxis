@@ -125,8 +125,8 @@ fi
 
 jq -n --arg username "${E2E_SUBJECT_USERNAME}" '{
   username: $username,
-  email: "ericsson-agent@workflow-delegation.example",
-  firstName: "Ericsson",
+  email: "acme-agent@workflow-delegation.example",
+  firstName: "ACME",
   lastName: "Agent",
   enabled: true,
   emailVerified: true,

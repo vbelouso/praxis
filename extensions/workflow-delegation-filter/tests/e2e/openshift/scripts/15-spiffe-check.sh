@@ -18,7 +18,7 @@ command -v jq >/dev/null || die "jq is required"
 : "${QUAY_PULL_SECRET_NAME:?Set QUAY_PULL_SECRET_NAME}"
 : "${PRAXIS_REQUESTER_SPIFFE_ID:?Set PRAXIS_REQUESTER_SPIFFE_ID}"
 : "${ORCHESTRATOR_SPIFFE_ID:?Set ORCHESTRATOR_SPIFFE_ID}"
-: "${ERICSSON_AGENT_SPIFFE_ID:?Set ERICSSON_AGENT_SPIFFE_ID}"
+: "${ACME_AGENT_SPIFFE_ID:?Set ACME_AGENT_SPIFFE_ID}"
 SPIFFE_REGISTRATION_WAIT_SECONDS="${SPIFFE_REGISTRATION_WAIT_SECONDS:-120}"
 [[ "${SPIFFE_REGISTRATION_WAIT_SECONDS}" =~ ^[0-9]+$ ]] || \
   die "SPIFFE_REGISTRATION_WAIT_SECONDS must be an integer"
@@ -42,7 +42,7 @@ temp_dir="$(mktemp -d)"
 run_id="$(date -u +%s)-${RANDOM}"
 job_names=("spiffe-check-praxis-${run_id}" \
   "spiffe-check-orchestrator-${run_id}" \
-  "spiffe-check-ericsson-agent-${run_id}")
+  "spiffe-check-acme-agent-${run_id}")
 failed_job_name=''
 
 # Unique Job names let concurrent runner invocations proceed independently.
@@ -64,15 +64,15 @@ trap cleanup EXIT
 "${OC[@]}" create serviceaccount workflow-orchestrator \
   --namespace "${E2E_NAMESPACE}" --dry-run=client -o yaml \
   > "${temp_dir}/orchestrator-sa.yaml"
-"${OC[@]}" create serviceaccount ericsson-agent \
+"${OC[@]}" create serviceaccount acme-agent \
   --namespace "${E2E_NAMESPACE}" --dry-run=client -o yaml \
-  > "${temp_dir}/ericsson-agent-sa.yaml"
+  > "${temp_dir}/acme-agent-sa.yaml"
 "${OC[@]}" apply --dry-run=server -f "${temp_dir}/praxis-sa.yaml"
 "${OC[@]}" apply --dry-run=server -f "${temp_dir}/orchestrator-sa.yaml"
-"${OC[@]}" apply --dry-run=server -f "${temp_dir}/ericsson-agent-sa.yaml"
+"${OC[@]}" apply --dry-run=server -f "${temp_dir}/acme-agent-sa.yaml"
 "${OC[@]}" apply -f "${temp_dir}/praxis-sa.yaml" >/dev/null
 "${OC[@]}" apply -f "${temp_dir}/orchestrator-sa.yaml" >/dev/null
-"${OC[@]}" apply -f "${temp_dir}/ericsson-agent-sa.yaml" >/dev/null
+"${OC[@]}" apply -f "${temp_dir}/acme-agent-sa.yaml" >/dev/null
 
 run_check() {
   local job_name="$1"
@@ -132,5 +132,5 @@ run_check "${job_names[0]}" praxis-workflow-delegation \
   "${PRAXIS_REALM_AUDIENCE}" "${PRAXIS_REQUESTER_SPIFFE_ID}"
 run_check "${job_names[1]}" workflow-orchestrator \
   "${PRAXIS_JWT_SVID_AUDIENCE}" "${ORCHESTRATOR_SPIFFE_ID}"
-run_check "${job_names[2]}" ericsson-agent \
-  workflow-orchestrator "${ERICSSON_AGENT_SPIFFE_ID}"
+run_check "${job_names[2]}" acme-agent \
+  workflow-orchestrator "${ACME_AGENT_SPIFFE_ID}"

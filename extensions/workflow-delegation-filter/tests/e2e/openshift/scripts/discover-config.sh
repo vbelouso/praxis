@@ -155,7 +155,7 @@ PRAXIS_CLIENT_ID="${PRAXIS_CLIENT_ID:-rh-orchestrator}"
 pod_identity_prefix="${RHBK_SPIFFE_TRUST_DOMAIN}/ns/${E2E_NAMESPACE}/sa"
 PRAXIS_REQUESTER_SPIFFE_ID="${pod_identity_prefix}/praxis-workflow-delegation"
 ORCHESTRATOR_SPIFFE_ID="${pod_identity_prefix}/workflow-orchestrator"
-ERICSSON_AGENT_SPIFFE_ID="${pod_identity_prefix}/ericsson-agent"
+ACME_AGENT_SPIFFE_ID="${pod_identity_prefix}/acme-agent"
 QUAY_REGISTRY="${QUAY_REGISTRY:-quay.io}"
 QUAY_PULL_SECRET_NAME="${QUAY_PULL_SECRET_NAME:-workflow-delegation-quay}"
 if [[ "${QUAY_NAMESPACE:-}" == replace-with-your-quay-namespace ]]; then
@@ -188,7 +188,7 @@ fi
 E2E_SUBJECT_OAUTH_ISSUER="${RHBK_ISSUER}"
 E2E_SUBJECT_OAUTH_AUDIENCE="${PRAXIS_CLIENT_ID}"
 E2E_SUBJECT_CLIENT_ID="workflow-e2e-caller"
-E2E_SUBJECT_USERNAME="${E2E_SUBJECT_USERNAME:-ericsson-agent}"
+E2E_SUBJECT_USERNAME="${E2E_SUBJECT_USERNAME:-acme-agent}"
 if [[ -z "${E2E_SUBJECT_PASSWORD:-}" ]]; then
   E2E_SUBJECT_PASSWORD="$(python3 -c \
     'import secrets; print(secrets.token_urlsafe(32))')"
@@ -225,7 +225,7 @@ trap 'rm -f "${temp_file}"' EXIT
     RHBK_ISSUER RHBK_SPIFFE_TRUST_DOMAIN RHBK_SPIFFE_BUNDLE_ENDPOINT \
     PRAXIS_JWT_SVID_AUDIENCE PRAXIS_CLIENT_ID \
     PRAXIS_REQUESTER_SPIFFE_ID ORCHESTRATOR_SPIFFE_ID \
-    ERICSSON_AGENT_SPIFFE_ID \
+    ACME_AGENT_SPIFFE_ID \
     E2E_SUBJECT_OAUTH_ISSUER E2E_SUBJECT_OAUTH_AUDIENCE \
     E2E_SUBJECT_CLIENT_ID E2E_SUBJECT_USERNAME E2E_SUBJECT_PASSWORD \
     QUAY_REGISTRY QUAY_NAMESPACE; do

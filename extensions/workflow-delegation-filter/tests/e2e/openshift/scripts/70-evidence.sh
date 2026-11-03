@@ -28,9 +28,9 @@ jq --arg context "${E2E_CONTEXT}" --arg namespace "${E2E_NAMESPACE}" \
       host:(.spec.host // null)
     }]}' "${temp_file}" > "${evidence_file}"
 chmod 600 "${evidence_file}"
-if [[ -s "${evidence_dir}/latest-ericsson-agent-result.json" ]]; then
-  jq -s '.[0] + {ericsson_agent_result:.[1]}' "${evidence_file}" \
-    "${evidence_dir}/latest-ericsson-agent-result.json" \
+if [[ -s "${evidence_dir}/latest-acme-agent-result.json" ]]; then
+  jq -s '.[0] + {acme_agent_result:.[1]}' "${evidence_file}" \
+    "${evidence_dir}/latest-acme-agent-result.json" \
     > "${evidence_file}.tmp"
   mv "${evidence_file}.tmp" "${evidence_file}"
   chmod 600 "${evidence_file}"
@@ -47,13 +47,13 @@ for workload in praxis workflow-orchestrator agent-a agent-b; do
   chmod 600 "${log_dir}/${workload}.log"
 done
 caller_job="$("${OC[@]}" get jobs --namespace "${E2E_NAMESPACE}" \
-  --selector app.kubernetes.io/name=ericsson-agent \
+  --selector app.kubernetes.io/name=acme-agent \
   --sort-by=.metadata.creationTimestamp \
   -o jsonpath='{.items[-1:].metadata.name}' 2>/dev/null || true)"
 if [[ -n "${caller_job}" ]]; then
   "${OC[@]}" logs "job/${caller_job}" --namespace "${E2E_NAMESPACE}" \
-    --all-containers=true > "${log_dir}/ericsson-agent.log" 2>&1 || true
-  chmod 600 "${log_dir}/ericsson-agent.log"
+    --all-containers=true > "${log_dir}/acme-agent.log" 2>&1 || true
+  chmod 600 "${log_dir}/acme-agent.log"
 fi
 if [[ -n "${KEYCLOAK_NAMESPACE:-}" ]]; then
   "${OC[@]}" logs "deployment/keycloak" --namespace "${KEYCLOAK_NAMESPACE}" \

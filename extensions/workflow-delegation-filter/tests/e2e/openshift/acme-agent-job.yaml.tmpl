@@ -4,7 +4,7 @@ metadata:
   name: "${JOB_NAME}"
   namespace: "${E2E_NAMESPACE}"
   labels:
-    app.kubernetes.io/name: ericsson-agent
+    app.kubernetes.io/name: acme-agent
     app.kubernetes.io/managed-by: workflow-delegation-poc
 spec:
   backoffLimit: 0
@@ -13,10 +13,10 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: ericsson-agent
+        app.kubernetes.io/name: acme-agent
     spec:
       restartPolicy: Never
-      serviceAccountName: ericsson-agent
+      serviceAccountName: acme-agent
       imagePullSecrets:
         - name: "${QUAY_PULL_SECRET_NAME}"
       initContainers:
@@ -31,13 +31,13 @@ spec:
                 -socketPath /spiffe-workload-api/spire-agent.sock \
                 -audience workflow-orchestrator >/dev/null 2>&1; do
                 if [ "${remaining}" -le 0 ]; then
-                  echo "ericsson-agent SPIFFE registration timed out" >&2
+                  echo "acme-agent SPIFFE registration timed out" >&2
                   exit 1
                 fi
                 sleep 2
                 remaining=$((remaining - 2))
               done
-              echo "ericsson-agent SPIFFE registration is ready"
+              echo "acme-agent SPIFFE registration is ready"
           volumeMounts:
             - name: spiffe-workload-api
               mountPath: /spiffe-workload-api
@@ -55,12 +55,12 @@ spec:
             capabilities:
               drop: [ALL]
       containers:
-        - name: ericsson-agent
+        - name: acme-agent
           image: "${A2A_IMAGE}"
           imagePullPolicy: Always
           env:
             - name: APP_ROLE
-              value: ericsson-agent
+              value: acme-agent
             - name: E2E_CAPTURE_TOKENS
               value: "${E2E_CAPTURE_TOKENS}"
             - name: SPIFFE_ENDPOINT_SOCKET

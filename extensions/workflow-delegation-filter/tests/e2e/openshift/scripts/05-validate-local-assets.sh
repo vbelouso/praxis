@@ -28,7 +28,7 @@ export PRAXIS_IMAGE="${PRAXIS_IMAGE:-quay.io/example/praxis:render-check}"
 export A2A_IMAGE="${A2A_IMAGE:-quay.io/example/a2a:render-check}"
 export JOB_NAME="${JOB_NAME:-spiffe-check-render}"
 export SERVICE_ACCOUNT="${SERVICE_ACCOUNT:-workflow-orchestrator}"
-export JOB_NAME="${JOB_NAME:-ericsson-agent-render-check}"
+export JOB_NAME="${JOB_NAME:-acme-agent-render-check}"
 if [[ -z "${WORKLOAD_CHECK_AUDIENCE:-}" ]]; then
   WORKLOAD_CHECK_AUDIENCE="praxis-workflow-"
   WORKLOAD_CHECK_AUDIENCE+="delegation"
@@ -59,8 +59,8 @@ caller_job_variables+=' ${E2E_SUBJECT_OAUTH_AUDIENCE}'
 caller_job_variables+=' ${E2E_SUBJECT_CLIENT_ID} ${E2E_APPS_DOMAIN}'
 caller_job_variables+=' ${E2E_CAPTURE_TOKENS}'
 envsubst "${caller_job_variables}" \
-  < "${ASSET_DIR}/ericsson-agent-job.yaml.tmpl" \
-  > "${temp_dir}/ericsson-agent-job.yaml"
+  < "${ASSET_DIR}/acme-agent-job.yaml.tmpl" \
+  > "${temp_dir}/acme-agent-job.yaml"
 envsubst < "${ASSET_DIR}/config/praxis.yaml.tmpl" \
   > "${temp_dir}/praxis.yaml"
 envsubst < "${ASSET_DIR}/config/praxis-realm.json.tmpl" \
@@ -84,7 +84,7 @@ import yaml
 
 directory = pathlib.Path(sys.argv[1])
 for name in ("workloads.yaml", "praxis.yaml", "spiffe-check-job.yaml",
-             "ericsson-agent-job.yaml"):
+             "acme-agent-job.yaml"):
     with (directory / name).open(encoding="utf-8") as rendered:
         list(yaml.safe_load_all(rendered))
 with (directory / "realm.json").open(encoding="utf-8") as rendered:

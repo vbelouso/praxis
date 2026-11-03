@@ -379,8 +379,8 @@ async fn run() -> Result<(), String> {
     if role_name == "workload-check" {
         return verify_workload_api().await;
     }
-    if role_name == "ericsson-agent" {
-        return run_ericsson_agent().await;
+    if role_name == "acme-agent" {
+        return run_acme_agent().await;
     }
     let client = Client::builder()
         .https_only(true)
@@ -392,7 +392,7 @@ async fn run() -> Result<(), String> {
         "agent-a" | "agent-b" => Role::Agent(Arc::new(agent_config(&role_name, client.clone())?)),
         _ => {
             return Err(
-                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, or ericsson-agent".to_owned(),
+                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, or acme-agent".to_owned(),
             );
         },
     };
@@ -422,7 +422,7 @@ async fn run() -> Result<(), String> {
         .map_err(|_| "HTTP server stopped".to_owned())
 }
 
-async fn run_ericsson_agent() -> Result<(), String> {
+async fn run_acme_agent() -> Result<(), String> {
     let issuer = required_https_url("SUBJECT_OAUTH_ISSUER")?;
     let client_id = required_env("E2E_SUBJECT_CLIENT_ID")?;
     let username = required_env("E2E_SUBJECT_USERNAME")?;
@@ -493,12 +493,12 @@ async fn run_ericsson_agent() -> Result<(), String> {
         .await
         .map_err(|_| "caller JWT-SVID validation failed".to_owned())?;
     let caller_spiffe_id = caller_identity.spiffe_id().to_string();
-    println!("ERICSSON_AGENT_STARTED spiffe_id={caller_spiffe_id}");
+    println!("ACME_AGENT_STARTED spiffe_id={caller_spiffe_id}");
     println!("E2E_TOKEN_A_LIFETIME_SECONDS={token_lifetime_seconds}");
     let root_token_record = token_record(subject_access_token.as_str());
     let caller_svid_record = token_record(caller_svid.as_str());
     trace(
-        "ericsson-agent",
+        "acme-agent",
         "caller_credentials_obtained",
         json!({
             "caller_spiffe_id": caller_spiffe_id,
@@ -529,7 +529,7 @@ async fn run_ericsson_agent() -> Result<(), String> {
         .await
         .map_err(|_| "A2A request to the Orchestrator failed".to_owned())?
         .error_for_status()
-        .map_err(|_| "Orchestrator rejected the ericsson-agent request".to_owned())?;
+        .map_err(|_| "Orchestrator rejected the acme-agent request".to_owned())?;
     drop(subject_access_token);
     let initial: Value = response
         .json()
@@ -594,7 +594,7 @@ async fn run_ericsson_agent() -> Result<(), String> {
                 if summary["caller_spiffe_id"] != caller_spiffe_id {
                     return Err("workflow result caller SPIFFE ID did not match".to_owned());
                 }
-                println!("ERICSSON_AGENT_RESULT={summary}");
+                println!("ACME_AGENT_RESULT={summary}");
                 let trace_document = json!({
                     "captured_at": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -608,7 +608,7 @@ async fn run_ericsson_agent() -> Result<(), String> {
                     },
                     "orchestrator_summary": summary,
                 });
-                println!("ERICSSON_AGENT_TRACE={trace_document}");
+                println!("ACME_AGENT_TRACE={trace_document}");
                 return Ok(());
             },
             Some("TASK_STATE_FAILED") => {
@@ -711,8 +711,8 @@ async fn health() -> impl IntoResponse {
 async fn agent_card(State(state): State<AppState>) -> Response {
     let (name, description, url) = match &state.role {
         Role::Orchestrator(_config) => (
-            "E/// Workflow Orchestrator",
-            "Accepts an E/// workflow request and coordinates two delegated A2A agents.",
+            "ACME Workflow Orchestrator",
+            "Accepts an ACME workflow request and coordinates two delegated A2A agents.",
             env::var("ORCHESTRATOR_PUBLIC_URL").unwrap_or_else(|_| "https://orchestrator.invalid".to_owned()),
         ),
         Role::Agent(config) => (
