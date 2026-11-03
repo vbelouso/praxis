@@ -1,7 +1,8 @@
 # Copy this file outside the repository and replace environment-specific values.
+# Replace <commit-sha> with the full repository commit SHA used to build each image.
 images:
-  praxis: quay.io/acme/praxis-workflow-delegation:dev
-  app: quay.io/acme/workflow-delegation-a2a:dev
+  praxis: quay.io/acme/praxis-workflow-delegation:<commit-sha>
+  app: quay.io/acme/workflow-delegation-a2a:<commit-sha>
 imagePullSecrets: []
 appsDomain: apps.cluster.acme.example
 spiffe:

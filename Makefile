@@ -3,18 +3,21 @@ QUAY_REGISTRY ?= quay.io
 QUAY_NAMESPACE ?= vbelouso
 IMAGE_REPOSITORY ?= praxis-workflow-delegation
 IMAGE ?= $(if $(QUAY_NAMESPACE),$(QUAY_REGISTRY)/$(QUAY_NAMESPACE)/$(IMAGE_REPOSITORY),$(IMAGE_REPOSITORY))
-TAG ?= dev
+A2A_IMAGE_REPOSITORY ?= workflow-delegation-a2a
+A2A_IMAGE ?= $(if $(QUAY_NAMESPACE),$(QUAY_REGISTRY)/$(QUAY_NAMESPACE)/$(A2A_IMAGE_REPOSITORY),$(A2A_IMAGE_REPOSITORY))
+TAG ?= $(shell git rev-parse HEAD)
 
 CONTAINERFILE := Containerfile
 RUNTIME_MANIFEST := .build/runtime/Cargo.toml
 
 .DEFAULT_GOAL := help
-.PHONY: help binary check-container-engine prepare-container container-image image
+.PHONY: help binary check-container-engine prepare-container container-image image a2a-image
 
 help: ## Display available targets
-	@grep -E '^[a-zA-Z_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*## "}; {printf "\033[1;36m%-24s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*## "}; {printf "\033[1;36m%-24s\033[0m %s\n", $$1, $$2}'
 	@echo "Podman is preferred; Docker is selected when Podman is unavailable."
-	@echo "Image defaults: $(IMAGE):$(TAG)"
+	@echo "Praxis image: $(IMAGE):$(TAG)"
+	@echo "A2A image: $(A2A_IMAGE):$(TAG)"
 
 binary: ## Build target/debug/praxis locally
 	python3 scripts/build-praxis.py
@@ -36,3 +39,9 @@ container-image: check-container-engine prepare-container ## Build the container
 	  .
 
 image: container-image ## Alias for container-image
+
+a2a-image: check-container-engine ## Build the ACME A2A demo image locally
+	$(CONTAINER_ENGINE) build \
+	  -f "demo/app/Containerfile" \
+	  -t "$(A2A_IMAGE):$(TAG)" \
+	  demo/app

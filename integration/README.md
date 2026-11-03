@@ -47,10 +47,18 @@ The example requires deployment-specific endpoint, TLS, identity, and target set
 Build the Praxis runtime image locally from the repository root:
 
 ```sh
-make container-image IMAGE_REPOSITORY=praxis-workflow-delegation TAG=<version>
+make container-image IMAGE_REPOSITORY=praxis-workflow-delegation
 ```
 
-The target prepares the pinned source and resolves its extended dependency graph into the runtime lockfile, then runs Podman when it is installed. It selects Docker when Podman is unavailable. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `IMAGE_REPOSITORY` to select another image path. Without `QUAY_NAMESPACE`, the target uses the local image name `praxis-workflow-delegation`. The image remains local until you push it to a registry.
+The target prepares the pinned source and resolves its extended dependency graph into the runtime lockfile, then runs Podman when it is installed. It selects Docker when Podman is unavailable. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `IMAGE_REPOSITORY` to select another image path. Without `QUAY_NAMESPACE`, the target uses the local image name `praxis-workflow-delegation`.
+
+The image tag defaults to the full Git commit SHA from this repository, which identifies the extension and its pinned Praxis source revision. Build from a clean checkout so the tag identifies the source. The image remains local until you push it to a registry:
+
+```sh
+podman push "quay.io/vbelouso/praxis-workflow-delegation:$(git rev-parse HEAD)"
+```
+
+Use `docker push` instead when Docker built the image. Replace the registry path when overriding the Make variables. Use the resulting commit SHA tag for `images.praxis` in Helm values.
 
 ## Aligning Praxis Packages
 

@@ -46,7 +46,7 @@ The HTTPS Route certificates for RHBK, SPIFFE discovery, Praxis, and the Orchest
 
 ## Container Images
 
-Set `images.praxis` to a published Praxis image that includes the workflow delegation extension. Set `images.app` to the published ACME demo workload image. Use immutable tags or digests for shared runs.
+Set `images.praxis` to a published Praxis image that includes the workflow delegation extension. Set `images.app` to the published ACME demo workload image. Use the full repository commit SHA used to build each image as its tag. Replace `<commit-sha>` in [values.example.yaml](values.example.yaml) with that value. The `make image` and `make a2a-image` targets default to `git rev-parse HEAD`.
 
 For source builds, refer to the [Praxis image build instructions](../../integration/README.md#building-a-container-image) and the [ACME workload build instructions](../../demo/app/README.md). Image compilation is separate from Helm installation.
 
