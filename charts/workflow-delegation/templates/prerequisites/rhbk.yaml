@@ -1,6 +1,6 @@
 {{- include "wd.discover" . -}}
 {{- if and .Values.prerequisites.rhbk.enabled (or (not .Values.discovery.enabled) (and (.Values.discovery.payload | default false) (not (.Values.discovery.state.rhbkOwned | default false))) (and (not (.Values.discovery.payload | default false)) (.Values.discovery.state.rhbkOwned | default false))) }}
-apiVersion: k8s.keycloak.org/v2alpha1
+apiVersion: k8s.keycloak.org/v2beta1
 kind: Keycloak
 metadata:
   namespace: {{ .Release.Namespace }}

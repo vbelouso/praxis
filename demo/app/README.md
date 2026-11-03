@@ -7,10 +7,13 @@ This standalone Rust application provides the ACME initiating caller, Orchestrat
 From the repository root, build and publish the demo image:
 
 ```sh
-make a2a-image QUAY_NAMESPACE=<registry-namespace>
-podman push "quay.io/<registry-namespace>/workflow-delegation-a2a:$(git rev-parse HEAD)"
+make publish-a2a QUAY_NAMESPACE=<registry-namespace>
 ```
 
-The Make target selects Podman when available and Docker otherwise. Use `docker push` instead when Docker built the image. Both image targets use the full repository commit SHA as their default tag. Build from a clean checkout. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `A2A_IMAGE_REPOSITORY` to select the A2A image path. Set `images.app` in the chart values to the published image reference. Build the [Praxis image](../../integration/README.md#building-a-container-image) separately and set `images.praxis` to its reference.
+Use `make image-a2a` to build without pushing and `make push-a2a` to push an existing local image. The Make targets select Podman when available and Docker otherwise. Authenticate with the selected engine before pushing. The default image tag is the full repository commit SHA. Build from a clean checkout and retain the build tag when pushing later.
+
+Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `A2A_IMAGE_REPOSITORY` to select the image path. Set `A2A_TAG` to reuse a specific build tag. Run `make --no-print-directory image-refs` with the same overrides to print image references for Helm. The command does not check registry availability.
+
+The [container build guide](../../integration/README.md#building-a-container-image) lists targets for both images. Set `images.app` to the published ACME reference and `images.praxis` to the published Praxis reference. The tags can differ.
 
 The application has its own Cargo manifest and lockfile. Local compilation uses `cargo build --manifest-path demo/app/Cargo.toml --locked`. Workload execution requires the RHBK, SPIFFE, and service settings supplied by the [OpenShift chart](../../charts/workflow-delegation/README.md).

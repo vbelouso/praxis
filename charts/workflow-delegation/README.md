@@ -8,7 +8,7 @@ Praxis uses restart-destructive in-memory delegation stores in this demo. A newl
 
 Use Helm 3 or Helm 4 and an authenticated OpenShift context. The installing account must be able to discover cluster resources and create the setup hook's temporary ClusterRole and ClusterRoleBinding. The hook provisions Operators through OpenShift Lifecycle Manager (OLM).
 
-Publish the [Praxis runtime image](../../integration/README.md#building-a-container-image) and [ACME workload image](../../demo/app/README.md) before installation. Both Make targets default to the full repository commit SHA as the image tag. The chart deploys published images and does not compile them.
+Publish the [Praxis runtime image](../../integration/README.md#building-a-container-image) and [ACME workload image](../../demo/app/README.md) before installation. Use `make publish-images` to build and push both images, or publish each image separately. Run `make --no-print-directory image-refs` with the same overrides to print their references for Helm. Both image tags default to the full repository commit SHA. The chart deploys published images and does not compile them.
 
 The identity Operator resources follow [Installing the Zero Trust Workload Identity Manager using the CLI](https://docs.redhat.com/en/documentation/openshift_container_platform/4.21/html/security_and_compliance/zero-trust-workload-identity-manager#zero-trust-manager-install-cli_zero-trust-manager-install). The chart uses its documented OLM package, channel, CR kinds, and Workload API socket settings.
 
@@ -18,7 +18,7 @@ HTTPS certificates for RHBK, SPIFFE discovery, Praxis, and the Orchestrator must
 
 ## Install the Demo
 
-Copy [values.example.yaml](values.example.yaml) outside the repository. Set `images.praxis` and `images.app` to the published image references, replacing `<commit-sha>` with the source commit used for each build. Select a realm name unique to this installation.
+Copy [values.example.yaml](values.example.yaml) outside the repository. Set `images.praxis` and `images.app` to the published image references, replacing `<praxis-commit-sha>` and `<app-commit-sha>` with the published source commit tag for each image. These tags can differ. The current checkout SHA is not evidence that an image with that tag exists in the registry. Select a realm name unique to this installation.
 
 Run one installation command from the repository root:
 
@@ -39,6 +39,8 @@ The chart performs the following operations:
 
 No external installer or repeated Helm invocation is required. The setup Job is a `pre-install,pre-upgrade` hook. Its weighted prerequisites include the temporary service account, RBAC, and manifest ConfigMap. Helm waits for the Job to succeed before installing application resources. Refer to [Helm chart hooks](https://helm.sh/docs/topics/charts_hooks/) for the lifecycle and cleanup semantics.
 
+If a workload reports `ImagePullBackOff`, inspect its Pod events. A missing manifest requires a published tag. An authorization failure requires registry access through `imagePullSecrets` or a public repository. Changing the image tag does not grant registry access.
+
 ## Existing Services and Selection
 
 The discovery mode is enabled by default. It uses existing SPIFFE services when the cluster provides a Zero Trust Workload Identity Manager instance or the configured CSI driver. It derives the trust domain and OIDC bundle endpoint from the managed identity resources. For another SPIFFE installation, supply `spiffe.trustDomain` and `rhbk.bundleEndpoint` explicitly.
@@ -48,6 +50,8 @@ An existing RHBK instance can be reused without installing another Operator. If 
 For an unmanaged RHBK endpoint, supply the administrative Secret named by `rhbk.bootstrap.adminSecret` in the release namespace. Set `rhbk.bootstrap.enabled=false` when the selected realm is already configured. That mode does not need administrator credentials.
 
 When RHBK is absent, the chart provisions an Operator, an instance, and PostgreSQL. It selects the catalog's default Operator channel unless `operators.rhbk.channel` is set. The Operator selects its matching RHBK image unless `prerequisites.rhbk.image` is set. An existing Operator must watch the release namespace. Discovery refuses to overwrite a partial identity installation or adopt another Helm release's resources.
+
+The chart uses the `k8s.keycloak.org/v2beta1` Keycloak API. The selected RHBK Operator must serve this API version.
 
 The selected RHBK version must support Standard Token Exchange, renewable requested token types, and the `federated-jwt` authenticator with the SPIFFE identity provider. Realm bootstrap verifies authenticator availability and fails with an explicit error if it is absent.
 
@@ -99,6 +103,10 @@ oc get pods,jobs,routes --namespace workflow-delegation
 oc get subscriptions,installplans --namespace workflow-delegation
 oc logs job/workflow-bootstrap --namespace workflow-delegation
 ```
+
+Retry partial RHBK provisioning with the same `helm upgrade --install` command. Partial SPIFFE provisioning or an OperatorGroup without its Subscription requires administrator inspection before retrying. The setup hook preserves infrastructure marked as belonging to this installation and creates missing resources. It refuses to adopt resources owned by another installation. A retry does not update existing infrastructure configuration.
+
+The setup service account can create Routes and specify their hostnames through the `routes/custom-host` permission. It uses its own credentials; your kubeconfig credentials are not copied into the Job.
 
 The setup and bootstrap hooks are deleted after success and retained after failure. A failed setup stops application installation. The setup Job has an overall deadline controlled by `setup.timeoutSeconds`; use a Helm timeout longer than that deadline. Manual InstallPlan approval, when configured, requires administrator approval before the Job can continue.
 

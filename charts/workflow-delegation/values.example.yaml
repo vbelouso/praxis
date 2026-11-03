@@ -1,7 +1,7 @@
-# Replace <commit-sha> with the full repository commit SHA used for each image.
+# Use the published source commit SHA for each image; the two tags can differ.
 images:
-  praxis: quay.io/acme/praxis-workflow-delegation:<commit-sha>
-  app: quay.io/acme/workflow-delegation-a2a:<commit-sha>
+  praxis: quay.io/acme/praxis-workflow-delegation:<praxis-commit-sha>
+  app: quay.io/acme/workflow-delegation-a2a:<app-commit-sha>
 imagePullSecrets: []
 
 # Discover existing services, install missing dependencies, and wait in one run.

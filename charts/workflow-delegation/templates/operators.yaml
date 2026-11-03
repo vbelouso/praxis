@@ -8,6 +8,10 @@ kind: OperatorGroup
 metadata:
   name: workflow-delegation-{{ $component }}
   namespace: {{ default $.Release.Namespace $settings.namespace }}
+  {{- if $.Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" $.Release.Namespace $.Release.Name | quote }}
+  {{- end }}
 spec:
   {{- if eq $component "rhbk" }}
   targetNamespaces:
@@ -21,6 +25,10 @@ kind: Subscription
 metadata:
   name: {{ $settings.package }}
   namespace: {{ default $.Release.Namespace $settings.namespace }}
+  {{- if $.Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" $.Release.Namespace $.Release.Name | quote }}
+  {{- end }}
 spec:
   name: {{ $settings.package }}
   channel: {{ required (printf "operators.%s.channel is required when installing the operator" $component) $settings.channel | quote }}

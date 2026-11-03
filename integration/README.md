@@ -44,21 +44,39 @@ The example requires deployment-specific endpoint, TLS, identity, and target set
 
 ## Building a Container Image
 
-Build the Praxis runtime image locally from the repository root:
+From the repository root, select a target for the required operation:
+
+| Operation | Praxis | ACME Workloads | Both Images |
+| --- | --- | --- | --- |
+| Build locally | `make image` | `make image-a2a` | `make images` |
+| Push an existing local image | `make push` | `make push-a2a` | `make push-images` |
+| Build and push | `make publish` | `make publish-a2a` | `make publish-images` |
+
+The Praxis build prepares the pinned source and resolves its extended dependency graph into the runtime lockfile. Make selects Podman when installed and Docker otherwise. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. Authenticate to the registry with the selected engine before pushing.
+
+The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, `IMAGE_REPOSITORY`, and `A2A_IMAGE_REPOSITORY` to select other image paths. You can also override `IMAGE` and `A2A_IMAGE` with full repository names. An empty `QUAY_NAMESPACE` selects local image names.
+
+Both tags default to the full Git commit SHA of the current checkout. Build from a clean checkout so the tags identify the source. `TAG` overrides both defaults; `PRAXIS_TAG` and `A2A_TAG` select separate tags. Push-only targets require those tags to exist locally and do not rebuild or retag images.
+
+Build and publish both images, then print their references for Helm:
 
 ```sh
-make container-image IMAGE_REPOSITORY=praxis-workflow-delegation
+make publish-images QUAY_NAMESPACE=<registry-namespace>
+make --no-print-directory image-refs QUAY_NAMESPACE=<registry-namespace>
 ```
 
-The target prepares the pinned source and resolves its extended dependency graph into the runtime lockfile, then runs Podman when it is installed. It selects Docker when Podman is unavailable. Set `CONTAINER_ENGINE=docker` or `CONTAINER_ENGINE=podman` to choose explicitly. The default namespace is `vbelouso`. Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `IMAGE_REPOSITORY` to select another image path. Without `QUAY_NAMESPACE`, the target uses the local image name `praxis-workflow-delegation`.
-
-The image tag defaults to the full Git commit SHA from this repository, which identifies the extension and its pinned Praxis source revision. Build from a clean checkout so the tag identifies the source. The image remains local until you push it to a registry:
+To build the images now and push them later, retain the source SHA across both commands:
 
 ```sh
-podman push "quay.io/vbelouso/praxis-workflow-delegation:$(git rev-parse HEAD)"
+BUILD_TAG=$(git rev-parse HEAD)
+make images TAG="$BUILD_TAG"
+make push-images TAG="$BUILD_TAG"
+make --no-print-directory image-refs TAG="$BUILD_TAG"
 ```
 
-Use `docker push` instead when Docker built the image. Replace the registry path when overriding the Make variables. Use the resulting commit SHA tag for `images.praxis` in Helm values.
+The `image-refs` target prints the configured references without contacting the registry. Use its output for the chart's `images.praxis` and `images.app` values after successful publication. If the two images were published from different commits, supply their respective `PRAXIS_TAG` and `A2A_TAG`. The current checkout SHA does not establish that a matching image is published.
+
+Run `make` to list grouped targets and resolved image names. The `container-image` and `a2a-image` targets remain aliases for the corresponding build operations.
 
 ## Aligning Praxis Packages
 

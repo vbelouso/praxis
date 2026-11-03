@@ -163,8 +163,8 @@ capabilities:
 {{- end -}}
 
 {{- $instances := list -}}
-{{- if .Capabilities.APIVersions.Has "k8s.keycloak.org/v2alpha1/Keycloak" -}}
-{{- $instances = (lookup "k8s.keycloak.org/v2alpha1" "Keycloak" "" "").items | default list -}}
+{{- if .Capabilities.APIVersions.Has "k8s.keycloak.org/v2beta1/Keycloak" -}}
+{{- $instances = (lookup "k8s.keycloak.org/v2beta1" "Keycloak" "" "").items | default list -}}
 {{- end -}}
 {{- $matches := list -}}
 {{- $ownedMatches := list -}}
@@ -196,7 +196,11 @@ capabilities:
   {{- $_ := set .Values.rhbk "baseUrl" $candidate.url -}}
   {{- $a := default dict $instance.metadata.annotations -}}
   {{- $owned := and (eq (get $a "meta.helm.sh/release-name") .Release.Name) (eq (get $a "meta.helm.sh/release-namespace") .Release.Namespace) -}}
-  {{- $_ := set $rhbk "enabled" $owned -}}
+  {{- $hookOwned := eq (get $a "workflow-delegation.praxis.fast/installation") (printf "%s/%s" .Release.Namespace .Release.Name) -}}
+  {{- $_ := set $rhbk "enabled" (or $owned $hookOwned) -}}
+  {{- if or $owned $hookOwned -}}
+    {{- $_ := set $rhbk "hostname" (trimPrefix "https://" $candidate.url) -}}
+  {{- end -}}
   {{- $_ := set $state "rhbkOwned" $owned -}}
   {{- $_ := set $state "rhbkInstance" (dict "name" $instance.metadata.name "namespace" $instance.metadata.namespace) -}}
   {{- $_ := set $state "adminSource" (dict "name" (printf "%s-initial-admin" $instance.metadata.name) "namespace" $instance.metadata.namespace) -}}

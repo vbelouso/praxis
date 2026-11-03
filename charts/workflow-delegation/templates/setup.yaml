@@ -35,13 +35,19 @@ rules:
       {{- end }}
     verbs: [get]
   - apiGroups: [""]
-    resources: [secrets, services]
+    resources: [secrets]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [create, get]
   - apiGroups: [apps]
     resources: [statefulsets]
     verbs: [create, get, list, watch]
   - apiGroups: [route.openshift.io]
     resources: [routes]
+    verbs: [create, get]
+  - apiGroups: [route.openshift.io]
+    resources: [routes/custom-host]
     verbs: [create]
   - apiGroups: [operators.coreos.com]
     resources: [subscriptions, operatorgroups]
@@ -60,7 +66,7 @@ rules:
     verbs: [create, get, list, watch]
   - apiGroups: [spire.spiffe.io]
     resources: [clusterspiffeids]
-    verbs: [create]
+    verbs: [create, get]
   - apiGroups: [k8s.keycloak.org]
     resources: [keycloaks]
     verbs: [create, get, list, watch]
@@ -134,6 +140,8 @@ spec:
           env:
             - name: RELEASE_NAMESPACE
               value: {{ .Release.Namespace | quote }}
+            - name: INSTALLATION_OWNER
+              value: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
           command: [/bin/bash, -c]
           args:
             - |
@@ -161,12 +169,33 @@ spec:
                   --from-file="${username_key}=/tmp/username" \
                   --from-file="${password_key}=/tmp/password"
               }
+              # Preserve this installation's resources when retrying a partial setup.
+              # Create refuses concurrent objects; foreign resources are never adopted.
               create_resources() {
-                if grep -q '^apiVersion:' "$1"; then
-                  # Create refuses a concurrent or pre-existing object instead of overwriting it.
-                  oc api-resources --cached=false > /dev/null
-                  oc create -f "$1"
-                fi
+                local directory manifest existing owner
+                grep -q '^apiVersion:' "$1" || return 0
+                directory=$(mktemp -d /tmp/manifests.XXXXXX)
+                awk -v directory="${directory}" '
+                  BEGIN { document = 0 }
+                  /^---[[:space:]]*$/ { document++; next }
+                  { print > (directory "/" document ".yaml") }
+                ' "$1"
+                oc api-resources --cached=false > /dev/null
+                for manifest in "${directory}"/*.yaml; do
+                  grep -q '^apiVersion:' "${manifest}" || continue
+                  existing=$(oc get -f "${manifest}" --ignore-not-found -o name)
+                  if [[ -n "${existing}" ]]; then
+                    owner=$(oc get -f "${manifest}" -o \
+                      'jsonpath={.metadata.annotations.workflow-delegation\.praxis\.fast/installation}')
+                    if [[ "${owner}" != "${INSTALLATION_OWNER}" ]]; then
+                      echo "Refusing to adopt existing ${existing}" >&2
+                      exit 1
+                    fi
+                    echo "REUSE ${existing}; existing configuration preserved"
+                  else
+                    oc create -f "${manifest}"
+                  fi
+                done
               }
               wait_crd() {
                 until oc get crd "$1" --ignore-not-found -o name | grep -q .; do sleep 2; done
