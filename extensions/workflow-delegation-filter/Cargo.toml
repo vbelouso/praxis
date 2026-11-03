@@ -30,6 +30,10 @@ tracing = { version = "0.1.44" }
 url = { version = "2.5.8" }
 zeroize = { version = "1.9.0" }
 
+[dev-dependencies]
+praxis = { version = "0.7.4", package = "praxis-proxy", default-features = false }
+praxis-test-utils = { path = "../../.build/praxis/tests/utils" }
+
 [lints.rust]
 # `coverage` is set by cargo-llvm-cov; declare it so `#[cfg(coverage)]` gates
 # don't trip the unexpected_cfgs lint under `-D warnings`.

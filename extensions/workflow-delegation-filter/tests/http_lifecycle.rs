@@ -3,8 +3,6 @@
 
 //! Exercise the standard HTTP pipeline without a transport extension hook.
 
-#![cfg(feature = "workflow-delegation")]
-
 #[cfg(test)]
 mod tests {
     use std::{

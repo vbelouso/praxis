@@ -1967,9 +1967,11 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
+ "praxis-proxy",
  "praxis-proxy-core",
  "praxis-proxy-filter",
  "praxis-proxy-tls",
+ "praxis-test-utils",
  "rand 0.10.3",
  "secrecy",
  "serde",
@@ -1981,20 +1983,6 @@ dependencies = [
  "url",
  "yaml_serde",
  "zeroize",
-]
-
-[[package]]
-name = "praxis-workflow-host"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "praxis-proxy",
- "praxis-proxy-core",
- "praxis-proxy-filter",
- "praxis-test-utils",
- "praxis-workflow-delegation-filter",
- "secrecy",
- "serde_json",
 ]
 
 [[package]]

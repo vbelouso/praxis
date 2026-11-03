@@ -3,8 +3,6 @@
 
 //! Functional fail-closed coverage for workflow delegation.
 
-#![cfg(feature = "workflow-delegation")]
-
 #[cfg(test)]
 mod tests {
     use praxis_core::config::Config;
@@ -22,7 +20,8 @@ mod tests {
             proxy_port = proxy_port,
         );
         let config = Config::from_yaml(&yaml)?;
-        let registry = praxis_workflow_host::registry();
+        let mut registry = praxis::build_full_registry();
+        praxis_workflow_delegation_filter::register_filters(&mut registry);
         let proxy = start_proxy_with_registry(&config, &registry);
 
         let response = http_send(

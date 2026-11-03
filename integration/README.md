@@ -83,4 +83,4 @@ Protect credential writes and coordinate refresh-token rotation for each session
 
 Place `workflow_delegation` after the router and before load balancing. Routing selects the target cluster before delegation policy runs. Route the control paths through the same chain. Refer to [workflow-delegation.yaml](workflow-delegation.yaml) for the configuration shape.
 
-The optional `crates/workflow-host` crate is a test runner for registry and HTTP pipeline tests. Building and running the standard server does not depend on this runner.
+The extension crate includes HTTP pipeline tests for credential injection, header removal, revocation, and unauthenticated requests. The Python smoke test verifies filter auto-discovery in the standard Praxis executable.

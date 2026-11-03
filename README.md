@@ -48,10 +48,9 @@ Prepare the test dependencies, then run the lifecycle and pipeline tests, format
 ```sh
 python3 scripts/prepare-praxis.py
 python3 scripts/build-praxis.py
-cargo test --locked --workspace --features workflow-delegation
-cargo check --locked -p praxis-workflow-host --no-default-features
+cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets \
-  --features workflow-delegation -- -D warnings
+  -- -D warnings
 cargo +nightly-2026-03-28 fmt --all -- --check
 PRAXIS_TEST_BINARY=target/debug/praxis \
   python3 -m unittest discover -s tests -p 'test_*.py'

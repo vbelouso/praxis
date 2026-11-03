@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["extensions/workflow-delegation-filter", "crates/workflow-host"]
+members = ["extensions/workflow-delegation-filter"]
 exclude = [".build"]
 
 # Resolve all Praxis crates from the same pinned source revision.

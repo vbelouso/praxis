@@ -25,7 +25,7 @@ class StandardPraxisTests(unittest.TestCase):
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
-        fixture = ROOT / "crates/workflow-host/tests/fixtures/unauthenticated.yaml"
+        fixture = ROOT / "extensions/workflow-delegation-filter/tests/fixtures/unauthenticated.yaml"
         config = fixture.read_text().format(proxy_port=port, backend_port=9)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "praxis.yaml"
