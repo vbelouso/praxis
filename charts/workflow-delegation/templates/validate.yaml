@@ -1,3 +1,4 @@
+{{- include "wd.discover" . -}}
 {{- if gt (len .Release.Name) 40 -}}
 {{- fail "release name must be at most 40 characters" -}}
 {{- end -}}

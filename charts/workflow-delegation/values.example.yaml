@@ -1,45 +1,23 @@
-# Copy this file outside the repository and replace environment-specific values.
-# Replace <commit-sha> with the full repository commit SHA used to build each image.
+# Replace <commit-sha> with the full repository commit SHA used for each image.
 images:
   praxis: quay.io/acme/praxis-workflow-delegation:<commit-sha>
   app: quay.io/acme/workflow-delegation-a2a:<commit-sha>
 imagePullSecrets: []
-appsDomain: apps.cluster.acme.example
-spiffe:
-  trustDomain: apps.cluster.acme.example
-  # Enable only if the cluster has no registration policy for these workloads.
-  registration:
-    create: false
+
+# Discover existing services, install missing dependencies, and wait in one run.
+discovery:
+  enabled: true
+  rhbk:
+    # Select explicitly only when the cluster has multiple suitable instances.
+    instanceName: ""
+    namespace: ""
+
 rhbk:
-  baseUrl: https://sso.apps.cluster.acme.example
   realm: workflow-delegation
-  bundleEndpoint: https://oidc-discovery.apps.cluster.acme.example/keys
+  # Set baseUrl only to select an unmanaged or specific external instance.
+  baseUrl: ""
   bootstrap:
     enabled: true
-    adminSecret: rhbk-admin
-caller:
-  existingSecret: workflow-caller
 
-# Keep installed components enabled in every later upgrade of this release.
-application:
-  enabled: true
-operators:
-  rhbk:
-    enabled: false
-    # Select a channel offered by the cluster catalog when enabling installation.
-    channel: ""
-  identity:
-    enabled: false
-prerequisites:
-  rhbk:
-    enabled: false
-    hostname: sso.apps.cluster.acme.example
-    database:
-      existingSecret: rhbk-database
-      storageSize: 2Gi
-  identity:
-    enabled: false
-    trustDomain: apps.cluster.acme.example
-    clusterName: workflow-delegation
-    jwtIssuer: https://oidc-discovery.apps.cluster.acme.example
-    storageSize: 5Gi
+# Optional overrides: appsDomain, spiffe.trustDomain, rhbk.bundleEndpoint,
+# operators.rhbk.channel, prerequisites.rhbk.image, and imagePullSecrets.

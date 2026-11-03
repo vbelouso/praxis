@@ -1,6 +1,7 @@
+{{- include "wd.discover" . -}}
 {{- range $component := list "identity" "rhbk" }}
 {{- $settings := index $.Values.operators $component }}
-{{- if $settings.enabled }}
+{{- if and $settings.enabled (or (not $.Values.discovery.enabled) (and ($.Values.discovery.payload | default false) (not (get ($.Values.discovery.state.operatorOwned | default dict) $component))) (and (not ($.Values.discovery.payload | default false)) (get ($.Values.discovery.state.operatorOwned | default dict) $component))) }}
 ---
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup

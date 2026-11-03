@@ -1,3 +1,4 @@
+{{- include "wd.discover" . -}}
 {{- if .Values.application.enabled }}
 {{- if .Values.rhbk.bootstrap.enabled }}
 apiVersion: v1

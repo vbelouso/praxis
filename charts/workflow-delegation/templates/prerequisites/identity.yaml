@@ -1,7 +1,12 @@
-{{- if .Values.prerequisites.identity.enabled }}
+{{- include "wd.discover" . -}}
+{{- if and .Values.prerequisites.identity.enabled (or (not .Values.discovery.enabled) (and (.Values.discovery.payload | default false) (not (.Values.discovery.state.identityOwned | default false))) (and (not (.Values.discovery.payload | default false)) (.Values.discovery.state.identityOwned | default false))) }}
 apiVersion: operator.openshift.io/v1alpha1
 kind: ZeroTrustWorkloadIdentityManager
 metadata:
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: cluster
 spec:
   trustDomain: {{ required "prerequisites.identity.trustDomain is required" .Values.prerequisites.identity.trustDomain | quote }}
@@ -11,6 +16,10 @@ spec:
 apiVersion: operator.openshift.io/v1alpha1
 kind: SpireServer
 metadata:
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: cluster
 spec:
   logLevel: info
@@ -25,6 +34,10 @@ spec:
 apiVersion: operator.openshift.io/v1alpha1
 kind: SpireAgent
 metadata:
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: cluster
 spec:
   logLevel: info
@@ -33,6 +46,10 @@ spec:
 apiVersion: operator.openshift.io/v1alpha1
 kind: SpiffeCSIDriver
 metadata:
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: cluster
 spec:
   agentSocketPath: /run/spire/agent-sockets
@@ -41,6 +58,10 @@ spec:
 apiVersion: operator.openshift.io/v1alpha1
 kind: SpireOIDCDiscoveryProvider
 metadata:
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: cluster
 spec:
   jwtIssuer: {{ .Values.prerequisites.identity.jwtIssuer | quote }}

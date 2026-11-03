@@ -69,7 +69,7 @@ PRAXIS_TEST_BINARY=target/debug/praxis \
 
 The lifecycle tests verify session creation, renewable-state continuation, refresh rotation, policy enforcement, storage errors, and revocation. The pipeline tests verify credential injection and revocation without additional pipeline extensions, and reject unauthenticated requests. The live Workload API test requires SPIFFE credentials and is ignored by default.
 
-For a live multi-service integration run, use the [Helm installation guide](charts/workflow-delegation/README.md). Reuse existing RHBK and SPIFFE services, or install missing prerequisites with optional chart components. Run `helm test` to start the ACME Agent acceptance flow.
+For a live multi-service integration run, use the [Helm installation guide](charts/workflow-delegation/README.md). The chart discovers existing RHBK and SPIFFE services and prepares missing prerequisites through its setup hook in one installation. Run `helm test` to start the ACME Agent acceptance flow.
 
 ## Configuring and Using the Lifecycle
 

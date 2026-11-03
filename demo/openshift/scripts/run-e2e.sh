@@ -18,6 +18,6 @@ readonly VALUES_FILE="$1"
 helm upgrade --install "${RELEASE}" \
   "${REPO_ROOT}/charts/workflow-delegation" \
   --namespace "${NAMESPACE}" --kube-context "${CONTEXT}" --create-namespace \
-  --values "${VALUES_FILE}" --wait --timeout 15m
+  --values "${VALUES_FILE}" --wait --timeout 35m
 helm test "${RELEASE}" --namespace "${NAMESPACE}" \
   --kube-context "${CONTEXT}" --logs --timeout 15m

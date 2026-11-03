@@ -6,13 +6,13 @@ The full demo runs Praxis, an Orchestrator, Agent A, Agent B, and an ACME initia
 
 Build and publish the [Praxis runtime image](../../integration/README.md#building-a-container-image) and [ACME workload image](../app/README.md). Then follow the [chart installation guide](../../charts/workflow-delegation/README.md).
 
-The chart owns its [values example](../../charts/workflow-delegation/values.example.yaml), installation phases, and optional prerequisites. Copy that file outside the repository and configure your environment. The demo scripts do not supply deployment defaults or install missing services independently of Helm.
+The chart owns its [values example](../../charts/workflow-delegation/values.example.yaml), automatic discovery and prerequisite installation. Copy that file outside the repository and configure your environment. The demo scripts do not supply deployment defaults or install missing services independently of Helm.
 
 Praxis uses restart-destructive in-memory session stores in this demo. The optional database and RHBK installation uses one instance of each service. These settings validate the lifecycle and do not provide production high availability.
 
 ## Run the Acceptance Flow
 
-After the selected Operators and services are ready, run the acceptance Job:
+After the single Helm installation completes, run the acceptance Job:
 
 ```sh
 helm test workflow --namespace workflow-delegation --logs --timeout 15m
@@ -24,7 +24,7 @@ Alternatively, apply your configured chart values and run acceptance with the sa
 demo/openshift/scripts/run-e2e.sh /path/to/workflow-values.yaml
 ```
 
-Set `HELM_RELEASE`, `E2E_NAMESPACE`, and `E2E_CONTEXT` to select another destination. The wrapper upgrades all components enabled in the values file before running `helm test`. Complete prerequisite readiness stages from the chart guide first.
+Set `HELM_RELEASE`, `E2E_NAMESPACE`, and `E2E_CONTEXT` to select another destination. The wrapper upgrades all components enabled in the values file before running `helm test`. The chart setup hook discovers existing services and waits for missing dependencies to become ready in the same Helm invocation.
 
 The chart gives Token_A a 120-second lifetime and execution credentials a 45-second lifetime by default. The acceptance Job obtains Token_A, starts the asynchronous workflow through the Orchestrator, and fails if lifecycle checks fail.
 

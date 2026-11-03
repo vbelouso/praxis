@@ -1,3 +1,12 @@
+{{- include "wd.discover" . -}}
+{{- if .Values.discovery.enabled }}
+Dependency selection:
+{{- range .Values.discovery.state.messages }}
+  {{ . }}
+{{- end }}
+The setup hook waited for dependencies before application installation.
+Provisioned infrastructure and generated Secrets remain after helm uninstall.
+{{- end }}
 {{- if .Values.application.enabled }}
 Run the live workflow acceptance test:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --logs --timeout 15m
@@ -12,6 +21,8 @@ Application workloads are disabled. Wait for the enabled Operators or services
 to become ready before enabling the next installation stage.
 {{- end }}
 
+{{- if not .Values.discovery.enabled }}
 Keep installed Operator and prerequisite settings enabled in subsequent upgrades.
 Uninstalling removes chart-managed Subscriptions, OperatorGroups, and service resources.
 OLM-managed ClusterServiceVersions and Operator deployments can require separate cleanup.
+{{- end }}

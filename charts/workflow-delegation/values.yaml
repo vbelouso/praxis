@@ -1,3 +1,13 @@
+# Discover and prepare dependencies through a Helm hook in one installation.
+discovery:
+  enabled: true
+  rhbk:
+    instanceName: ""
+    namespace: ""
+setup:
+  image: registry.redhat.io/openshift4/ose-cli:latest
+  timeoutSeconds: 1800
+
 application:
   enabled: true
 

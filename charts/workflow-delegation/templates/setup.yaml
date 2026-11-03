@@ -1,0 +1,249 @@
+{{- include "wd.discover" . -}}
+{{- if .Values.discovery.enabled }}
+{{- $name := printf "%s-setup" (include "wd.name" .) }}
+{{- $clusterName := printf "%s-%s" $name .Release.Namespace }}
+{{- $state := .Values.discovery.state }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $clusterName }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-40"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames:
+      - {{ .Values.caller.existingSecret | quote }}
+      - {{ .Values.rhbk.bootstrap.adminSecret | quote }}
+      - {{ .Values.prerequisites.rhbk.database.existingSecret | quote }}
+      {{- with $state.adminSource.name }}
+      - {{ . | quote }}
+      {{- end }}
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets, services]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [create, get, list, watch]
+  - apiGroups: [route.openshift.io]
+    resources: [routes]
+    verbs: [create]
+  - apiGroups: [operators.coreos.com]
+    resources: [subscriptions, operatorgroups]
+    verbs: [create, get, list, watch]
+  - apiGroups: [operators.coreos.com]
+    resources: [clusterserviceversions]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers]
+    verbs: [get, list, watch]
+  - apiGroups: [operator.openshift.io]
+    resources: [zerotrustworkloadidentitymanagers, spireservers, spireagents, spiffecsidrivers, spireoidcdiscoveryproviders]
+    verbs: [create, get, list, watch]
+  - apiGroups: [spire.spiffe.io]
+    resources: [clusterspiffeids]
+    verbs: [create]
+  - apiGroups: [k8s.keycloak.org]
+    resources: [keycloaks]
+    verbs: [create, get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $clusterName }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-30"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $clusterName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+data:
+  {{- $_ := set .Values.discovery "payload" true }}
+  operators.yaml: |
+    {{- include (print .Template.BasePath "/operators.yaml") . | nindent 4 }}
+  identity.yaml: |
+    {{- include (print .Template.BasePath "/prerequisites/identity.yaml") . | nindent 4 }}
+  rhbk.yaml: |
+    {{- include (print .Template.BasePath "/prerequisites/rhbk.yaml") . | nindent 4 }}
+  registration.yaml: |
+    {{- include (print .Template.BasePath "/registration.yaml") . | nindent 4 }}
+  {{- $_ := set .Values.discovery "payload" false }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.setup.timeoutSeconds }}
+  template:
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: setup
+          image: {{ .Values.setup.image | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+          env:
+            - name: RELEASE_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+          command: [/bin/bash, -c]
+          args:
+            - |
+              set -euo pipefail
+              umask 077
+              oc() { command oc --cache-dir=/tmp/oc-cache --request-timeout=30s "$@"; }
+              trap 'echo "Dependency setup failed; inspect this Job and Operator conditions" >&2' ERR
+              # All credentials travel through files and stdin, never command arguments.
+              ensure_secret() {
+                local name="$1" username_key="$2" password_key="$3" username="$4"
+                local existing
+                existing=$(oc get secret "${name}" -n "${RELEASE_NAMESPACE}" --ignore-not-found -o name)
+                if [[ -n "${existing}" ]]; then
+                  oc get secret "${name}" -n "${RELEASE_NAMESPACE}" \
+                    -o "jsonpath={.data.${username_key}}" > /tmp/check-username
+                  oc get secret "${name}" -n "${RELEASE_NAMESPACE}" \
+                    -o "jsonpath={.data.${password_key}}" > /tmp/check-password
+                  [[ -s /tmp/check-username && -s /tmp/check-password ]]
+                  echo "REUSE Secret ${RELEASE_NAMESPACE}/${name}"
+                  return
+                fi
+                printf '%s' "${username}" > /tmp/username
+                head -c 36 /dev/urandom | base64 | tr -d '\n' > /tmp/password
+                oc create secret generic "${name}" -n "${RELEASE_NAMESPACE}" \
+                  --from-file="${username_key}=/tmp/username" \
+                  --from-file="${password_key}=/tmp/password"
+              }
+              create_resources() {
+                if grep -q '^apiVersion:' "$1"; then
+                  # Create refuses a concurrent or pre-existing object instead of overwriting it.
+                  oc api-resources --cached=false > /dev/null
+                  oc create -f "$1"
+                fi
+              }
+              wait_crd() {
+                until oc get crd "$1" --ignore-not-found -o name | grep -q .; do sleep 2; done
+                oc wait --for=condition=Established "crd/$1" --timeout=600s
+              }
+              {{- range $message := $state.messages }}
+              printf '%s\n' {{ $message | include "wd.shellQuote" }}
+              {{- end }}
+              {{- range $component := list "identity" "rhbk" }}
+              {{- $operator := index $.Values.operators $component }}
+              {{- if $operator.enabled }}
+              if [[ -z "$(oc get namespace {{ default $.Release.Namespace $operator.namespace | include "wd.shellQuote" }} --ignore-not-found -o name)" ]]; then
+                oc create namespace {{ default $.Release.Namespace $operator.namespace | include "wd.shellQuote" }}
+              fi
+              {{- end }}
+              {{- end }}
+              create_resources /setup/operators.yaml
+              {{- range $subscription := $state.operatorSubscriptions }}
+              csv=""
+              until [[ -n "${csv}" ]]; do
+                csv=$(oc get subscription {{ $subscription.name | include "wd.shellQuote" }} -n {{ $subscription.namespace | include "wd.shellQuote" }} -o jsonpath='{.status.installedCSV}')
+                [[ -n "${csv}" ]] || sleep 2
+              done
+              oc wait --for=jsonpath='{.status.phase}'=Succeeded "csv/${csv}" -n {{ $subscription.namespace | include "wd.shellQuote" }} --timeout=600s
+              {{- end }}
+              {{- if $state.identityInstance }}
+              {{- range $plural := list "zerotrustworkloadidentitymanagers" "spireservers" "spireagents" "spiffecsidrivers" "spireoidcdiscoveryproviders" }}
+              wait_crd {{ printf "%s.operator.openshift.io" $plural | include "wd.shellQuote" }}
+              {{- end }}
+              create_resources /setup/identity.yaml
+              oc wait --for=condition=Ready zerotrustworkloadidentitymanagers.operator.openshift.io/cluster --timeout=600s
+              {{- end }}
+              until oc get csidriver {{ .Values.spiffe.csiDriver | include "wd.shellQuote" }} --ignore-not-found -o name | grep -q .; do sleep 2; done
+              {{- if .Values.spiffe.registration.create }}
+              wait_crd clusterspiffeids.spire.spiffe.io
+              create_resources /setup/registration.yaml
+              {{- end }}
+              {{- if .Values.prerequisites.rhbk.enabled }}
+              wait_crd keycloaks.k8s.keycloak.org
+              ensure_secret {{ .Values.prerequisites.rhbk.database.existingSecret | include "wd.shellQuote" }} username password keycloak
+              create_resources /setup/rhbk.yaml
+              {{- end }}
+              {{- with $state.rhbkInstance }}
+              oc wait --for=condition=Ready {{ printf "keycloaks.k8s.keycloak.org/%s" .name | include "wd.shellQuote" }} -n {{ .namespace | include "wd.shellQuote" }} --timeout=600s
+              {{- end }}
+              {{- if .Values.rhbk.bootstrap.enabled }}
+              admin=$(oc get secret {{ .Values.rhbk.bootstrap.adminSecret | include "wd.shellQuote" }} -n "${RELEASE_NAMESPACE}" --ignore-not-found -o name)
+              if [[ -z "${admin}" ]]; then
+                {{- if $state.adminSource }}
+                oc get secret {{ $state.adminSource.name | include "wd.shellQuote" }} -n {{ $state.adminSource.namespace | include "wd.shellQuote" }} -o jsonpath='{.data.username}' | base64 -d > /tmp/admin-username
+                oc get secret {{ $state.adminSource.name | include "wd.shellQuote" }} -n {{ $state.adminSource.namespace | include "wd.shellQuote" }} -o jsonpath='{.data.password}' | base64 -d > /tmp/admin-password
+                [[ -s /tmp/admin-username && -s /tmp/admin-password ]]
+                oc create secret generic {{ .Values.rhbk.bootstrap.adminSecret | include "wd.shellQuote" }} -n "${RELEASE_NAMESPACE}" \
+                  --from-file={{ printf "%s=/tmp/admin-username" .Values.rhbk.bootstrap.usernameKey | include "wd.shellQuote" }} \
+                  --from-file={{ printf "%s=/tmp/admin-password" .Values.rhbk.bootstrap.passwordKey | include "wd.shellQuote" }}
+                {{- else }}
+                echo "Provide rhbk.bootstrap.adminSecret to reuse the external RHBK endpoint" >&2
+                exit 1
+                {{- end }}
+              fi
+              {{- end }}
+              ensure_secret {{ .Values.caller.existingSecret | include "wd.shellQuote" }} {{ .Values.caller.usernameKey | include "wd.shellQuote" }} {{ .Values.caller.passwordKey | include "wd.shellQuote" }} acme-agent
+              echo "Dependencies are ready; Helm can install application workloads"
+          volumeMounts:
+            - name: manifests
+              mountPath: /setup
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+      volumes:
+        - name: manifests
+          configMap:
+            name: {{ $name }}
+        - name: temporary
+          emptyDir:
+            medium: Memory
+{{- end }}

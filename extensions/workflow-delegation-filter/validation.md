@@ -41,4 +41,4 @@ A full container build and live OpenShift, RHBK, and SPIFFE workflow were not re
 
 ## Helm Chart Validation
 
-Run `helm lint --strict` and `helm template` with deployment-specific values before installation. The chart passed local linting and rendering for application, prerequisite, and Operator installation stages. No live cluster installation or acceptance flow has been run for this chart.
+Use `helm template --dry-run=server` to validate automatic discovery against the connected cluster. For offline `helm lint --strict` and `helm template`, disable discovery and provide explicit deployment values. The chart passed offline strict linting with discovery disabled. Automatic discovery and the setup hook passed server-side rendering against the connected OpenShift cluster. Kubernetes admission dry-run accepted all 25 rendered resources in an existing namespace. Setup payload YAML and rendered Bash syntax were checked. No live installation or acceptance flow has been run for this chart.

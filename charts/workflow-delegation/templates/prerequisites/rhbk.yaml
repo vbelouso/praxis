@@ -1,7 +1,13 @@
-{{- if .Values.prerequisites.rhbk.enabled }}
+{{- include "wd.discover" . -}}
+{{- if and .Values.prerequisites.rhbk.enabled (or (not .Values.discovery.enabled) (and (.Values.discovery.payload | default false) (not (.Values.discovery.state.rhbkOwned | default false))) (and (not (.Values.discovery.payload | default false)) (.Values.discovery.state.rhbkOwned | default false))) }}
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: Keycloak
 metadata:
+  namespace: {{ .Release.Namespace }}
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: {{ .Release.Name }}-rhbk
 spec:
   instances: 1
@@ -37,6 +43,11 @@ spec:
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
+  namespace: {{ .Release.Namespace }}
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: {{ .Release.Name }}-rhbk
 spec:
   host: {{ .Values.prerequisites.rhbk.hostname | quote }}
@@ -52,6 +63,11 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
+  namespace: {{ .Release.Namespace }}
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: {{ .Release.Name }}-postgres
 spec:
   serviceName: {{ .Release.Name }}-postgres
@@ -124,6 +140,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  namespace: {{ .Release.Namespace }}
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   name: {{ .Release.Name }}-postgres
 spec:
   clusterIP: None

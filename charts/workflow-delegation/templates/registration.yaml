@@ -1,9 +1,14 @@
+{{- include "wd.discover" . -}}
 {{- if .Values.application.enabled }}
-{{- if .Values.spiffe.registration.create }}
+{{- if and .Values.spiffe.registration.create (or (not .Values.discovery.enabled) (and (.Values.discovery.payload | default false) (not (.Values.discovery.state.registrationExists | default false))) (and (not (.Values.discovery.payload | default false)) (.Values.discovery.state.registrationOwned | default false))) }}
 apiVersion: spire.spiffe.io/v1alpha1
 kind: ClusterSPIFFEID
 metadata:
   name: {{ include "wd.name" . }}-{{ .Release.Namespace }}
+  {{- if .Values.discovery.payload | default false }}
+  annotations:
+    workflow-delegation.praxis.fast/installation: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
+  {{- end }}
   labels:
     {{- include "wd.labels" . | nindent 4 }}
 spec:
