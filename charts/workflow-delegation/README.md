@@ -1,6 +1,6 @@
 # Workflow Delegation Helm Chart
 
-The chart installs the OpenShift workflow delegation demo with one Helm command. It discovers existing RHBK and SPIFFE services, provisions missing dependencies, and waits for them before deploying Praxis and the ACME workloads.
+The chart installs the OpenShift workflow delegation demo with one Helm command. It discovers existing RHBK and SPIFFE services, provisions missing dependencies, and waits for them before deploying Praxis, the Orchestrator, both Agents, and the ACME caller.
 
 Praxis uses restart-destructive in-memory delegation stores in this demo. A newly provisioned RHBK instance and PostgreSQL database each use one replica. These settings validate the lifecycle and do not provide production high availability.
 
@@ -50,6 +50,8 @@ An existing RHBK instance can be reused without installing another Operator. If 
 For an unmanaged RHBK endpoint, supply the administrative Secret named by `rhbk.bootstrap.adminSecret` in the release namespace. Set `rhbk.bootstrap.enabled=false` when the selected realm is already configured. That mode does not need administrator credentials.
 
 When RHBK is absent, the chart provisions an Operator, an instance, and PostgreSQL. It selects the catalog's default Operator channel unless `operators.rhbk.channel` is set. The Operator selects its matching RHBK image unless `prerequisites.rhbk.image` is set. An existing Operator must watch the release namespace. Discovery refuses to overwrite a partial identity installation or adopt another Helm release's resources.
+
+The chart mounts the ZTWIM CSI Workload API socket into Praxis, the Orchestrator, both Agents, and the ACME caller. Each Deployment waits for its own JWT-SVID to be fetched and validated through the Workload API before its main container starts. The ACME test Job performs the same check. Callers fetch a JWT-SVID for each destination audience. Agents validate Praxis's JWT-SVID through their local Workload API and validate the separate target OAuth token through RHBK keys.
 
 The chart uses the `k8s.keycloak.org/v2beta1` Keycloak API. The selected RHBK Operator must serve this API version.
 

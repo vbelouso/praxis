@@ -24,7 +24,8 @@ The session binds to the SPIFFE ID that INITIATE authenticated. Later requests c
 
 | Credential | Purpose | Handling |
 | --- | --- | --- |
-| Caller JWT-SVID | Authenticates the calling workload to Praxis | Validated through the Workload API and never sent to an Agent |
+| Caller JWT-SVID | Authenticates the calling workload to Praxis | Validated through the Workload API and replaced before forwarding |
+| Praxis JWT-SVID | Authenticates Praxis to the target Agent | Fetched for the configured target audience and sent in `x-spiffe-jwt-svid` |
 | Initiating access token | Establishes workflow authorization during INITIATE | Used only during INITIATE |
 | Renewable credential | Continues authorization after the initiating token expires | Stored through `CredentialStore` and never returned by the lifecycle API |
 | Execution access token | Authorizes one downstream Agent request | Short-lived, target-specific, and injected by Praxis |
@@ -47,7 +48,9 @@ Praxis validates the workload identity, introspects the initiating token through
 
 ACQUIRE occurs as part of a routed downstream request. The Orchestrator sends a fresh caller JWT-SVID, `x-workflow-id`, and `x-workflow-delegation-session`. Praxis checks the active session, workflow match, bound SPIFFE ID, target allowlist, and scope ceiling.
 
-The manager refreshes the renewable authorization, exchanges the resulting access token for the configured target audience, and enforces `max_token_lifetime_seconds`. Praxis replaces the caller's Authorization header with a sensitive Bearer header for the Agent. It removes the internal workflow, session, target, scope, and subject-token headers before forwarding.
+The manager refreshes the renewable authorization, exchanges the resulting access token for the configured target audience, and enforces `max_token_lifetime_seconds`. Praxis replaces the caller's `Authorization` header with the short-lived OAuth Bearer token and adds a target-audience SPIFFE JWT-SVID in `x-spiffe-jwt-svid`. The Agent validates the JWT-SVID through its local Workload API and checks that it identifies the expected Praxis workload. It validates the OAuth token separately for issuer, target audience, and scope. Praxis removes internal workflow, session, target, scope, and subject-token headers before forwarding. It also removes the downstream `Authorization` and `x-spiffe-jwt-svid` response headers before returning the response to the Orchestrator.
+
+Set `workload_jwt_svid_audience` for each target. When omitted, the filter uses the target cluster name. The target Agent must validate the JWT-SVID for the same audience.
 
 Every ACQUIRE performs a refresh and target exchange. If RHBK rotates the renewable credential, Praxis stores the replacement and updates the session reference before it completes the operation. A manager-local mutex serializes lifecycle operations within that manager instance.
 

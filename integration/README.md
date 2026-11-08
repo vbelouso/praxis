@@ -36,7 +36,7 @@ The initial build resolves the extended dependency graph and writes its lockfile
 The output is `target/debug/praxis`, or `target/release/praxis` with `--release`. Start it with a deployment-specific configuration:
 
 ```sh
-export SPIFFE_ENDPOINT_SOCKET=unix:///run/spire/sockets/agent.sock
+export SPIFFE_ENDPOINT_SOCKET=unix:///run/spire/sockets/spire-agent.sock
 target/debug/praxis -c integration/workflow-delegation.yaml
 ```
 

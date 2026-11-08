@@ -16,4 +16,4 @@ Set `QUAY_REGISTRY`, `QUAY_NAMESPACE`, and `A2A_IMAGE_REPOSITORY` to select the 
 
 The [container build guide](../../integration/README.md#building-a-container-image) lists targets for both images. Set `images.app` to the published ACME reference and `images.praxis` to the published Praxis reference. The tags can differ.
 
-The application has its own Cargo manifest and lockfile. Local compilation uses `cargo build --manifest-path demo/app/Cargo.toml --locked`. Workload execution requires the RHBK, SPIFFE, and service settings supplied by the [OpenShift chart](../../charts/workflow-delegation/README.md).
+The application has its own Cargo manifest and lockfile. Local compilation uses `cargo build --manifest-path demo/app/Cargo.toml --locked`. The ACME caller and Orchestrator present SPIFFE JWT-SVIDs to their destinations. Praxis presents a target-audience JWT-SVID to each Agent in `x-spiffe-jwt-svid`; Agents validate that identity through the ZTWIM Workload API and validate the separate short-lived OAuth token through RHBK. The [OpenShift chart](../../charts/workflow-delegation/README.md) mounts the ZTWIM CSI socket into every application workload.
