@@ -53,6 +53,51 @@ pub trait WorkloadAuthenticator: Send + Sync {
     async fn authenticate(&self, credential: SecretString) -> Result<AuthenticatedWorkload, WorkloadAuthError>;
 }
 
+/// Obtains a short-lived JWT-SVID for an outbound workload request.
+#[async_trait]
+pub trait WorkloadTokenProvider: Send + Sync {
+    /// Fetch a JWT-SVID for one exact audience from the local Workload API.
+    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadAuthError>;
+}
+
+/// SPIFFE Workload API implementation for outbound JWT-SVID acquisition.
+pub struct SpiffeWorkloadApiTokenProvider {
+    /// Lazily connected client using the standard SPIFFE endpoint environment.
+    client: OnceCell<WorkloadApiClient>,
+}
+
+impl SpiffeWorkloadApiTokenProvider {
+    /// Create a provider that connects lazily to the local Workload API.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            client: OnceCell::const_new(),
+        }
+    }
+}
+
+impl Default for SpiffeWorkloadApiTokenProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl WorkloadTokenProvider for SpiffeWorkloadApiTokenProvider {
+    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadAuthError> {
+        let client = self
+            .client
+            .get_or_try_init(WorkloadApiClient::connect_env)
+            .await
+            .map_err(|_error| WorkloadAuthError::Unavailable)?;
+        let token = client
+            .fetch_jwt_token([audience], None)
+            .await
+            .map_err(|_error| WorkloadAuthError::Unavailable)?;
+        Ok(SecretString::new(token.into()))
+    }
+}
+
 /// SPIFFE Workload API implementation using the configured local endpoint.
 ///
 /// The client connects lazily through `SPIFFE_ENDPOINT_SOCKET`, so filter

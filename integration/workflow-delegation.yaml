@@ -55,6 +55,7 @@ filter_chains:
         targets:
           - cluster: ols-agent
             audience: ols-agent
+            workload_jwt_svid_audience: ols-agent
             default_scopes:
               - agent.invoke
             allowed_scopes:

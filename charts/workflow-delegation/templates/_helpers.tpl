@@ -30,7 +30,7 @@ capabilities:
 {{- end -}}
 {{- define "wd.spiffeMount" -}}
 - name: spiffe-workload-api
-  mountPath: /spiffe-workload-api
+  mountPath: {{ dir .Values.spiffe.socketPath | quote }}
   readOnly: true
 {{- end -}}
 

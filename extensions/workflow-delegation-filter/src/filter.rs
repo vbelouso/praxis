@@ -31,6 +31,8 @@ const MAX_SUBJECT_TOKEN_BYTES: usize = 16 * 1024;
 const DEFAULT_MAX_TOKEN_LIFETIME_SECONDS: u64 = 300;
 /// Upper bound for outbound authorization requests.
 const DEFAULT_TIMEOUT_MS: u64 = 2_000;
+/// Header used for Praxis's caller JWT-SVID at downstream Agents.
+const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
 /// Deserialized workflow delegation configuration.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +100,9 @@ struct TargetConfig {
     cluster: String,
     /// OAuth audience requested for that cluster.
     audience: String,
+    /// JWT-SVID audience accepted by the target workload.
+    #[serde(default)]
+    workload_jwt_svid_audience: Option<String>,
     /// Least-privilege scopes used when ACQUIRE omits a requested scope list.
     #[serde(default)]
     default_scopes: Vec<String>,
@@ -118,8 +123,12 @@ pub struct WorkflowDelegationFilter {
     manager: DelegationManager,
     /// Workload credential validator.
     workload_authenticator: std::sync::Arc<dyn WorkloadAuthenticator>,
+    /// Mints a target-audience SPIFFE JWT-SVID for the downstream Agent.
+    workload_token_provider: std::sync::Arc<dyn crate::workload_auth::WorkloadTokenProvider>,
     /// Target audiences and scope ceilings.
     targets: HashMap<String, TargetPolicy>,
+    /// JWT-SVID audiences requested for each downstream workload.
+    target_workload_svid_audiences: HashMap<String, String>,
     /// Audience used for the renewable workflow authorization.
     continuation_audience: String,
     /// Header used to read the session identifier.
@@ -204,11 +213,14 @@ impl WorkflowDelegationFilter {
         continuation_audience: String,
         workload_authenticator: std::sync::Arc<dyn WorkloadAuthenticator>,
     ) -> Self {
+        let target_workload_svid_audiences = targets.keys().map(|target| (target.clone(), target.clone())).collect();
         Self {
             client: OnceLock::new(),
             manager,
             workload_authenticator,
+            workload_token_provider: std::sync::Arc::new(crate::workload_auth::SpiffeWorkloadApiTokenProvider::new()),
             targets,
+            target_workload_svid_audiences,
             continuation_audience,
             session_header: HeaderName::from_static("x-workflow-delegation-session"),
             workflow_id_header: HeaderName::from_static("x-workflow-id"),
@@ -218,6 +230,16 @@ impl WorkflowDelegationFilter {
             initiate_path: default_initiate_path(),
             revoke_path: default_revoke_path(),
         }
+    }
+
+    /// Replace the outbound Workload API provider, for example in an embedded host or a test.
+    #[must_use]
+    pub fn with_workload_token_provider(
+        mut self,
+        provider: std::sync::Arc<dyn crate::workload_auth::WorkloadTokenProvider>,
+    ) -> Self {
+        self.workload_token_provider = provider;
+        self
     }
 
     /// Build the extension from YAML and create the explicitly test-only stores.
@@ -267,7 +289,7 @@ impl WorkflowDelegationFilter {
         {
             return Err("workflow_delegation: workload_auth.jwt_svid_audience must be a non-empty audience".into());
         }
-        let targets = validate_targets(config.targets)?;
+        let (targets, target_workload_svid_audiences) = validate_targets(config.targets)?;
         let secret_env = config
             .requester_client_secret_env
             .as_deref()
@@ -334,7 +356,9 @@ impl WorkflowDelegationFilter {
             workload_authenticator: std::sync::Arc::new(SpiffeWorkloadApiAuthenticator::new(
                 config.workload_auth.jwt_svid_audience,
             )),
+            workload_token_provider: std::sync::Arc::new(crate::workload_auth::SpiffeWorkloadApiTokenProvider::new()),
             targets,
+            target_workload_svid_audiences,
             continuation_audience: config.continuation_audience,
             session_header,
             workflow_id_header,
@@ -465,13 +489,33 @@ impl WorkflowDelegationFilter {
             Err(error) => return Ok(reject_delegation_error(error)),
         };
         let authorization = credential.authorization_header()?;
+        let Some(workload_svid_audience) = self.target_workload_svid_audiences.get(&target) else {
+            return Ok(FilterAction::Reject(Rejection::status(403)));
+        };
+        let workload_svid = match self
+            .workload_token_provider
+            .fetch_jwt_svid(workload_svid_audience)
+            .await
+        {
+            Ok(token) if is_valid_jwt_svid(secrecy::ExposeSecret::expose_secret(&token)) => token,
+            Ok(_) | Err(WorkloadAuthError::InvalidCredential | WorkloadAuthError::Unavailable) => {
+                return Ok(FilterAction::Reject(Rejection::status(503)));
+            },
+        };
+        let mut workload_svid_header = HeaderValue::from_str(secrecy::ExposeSecret::expose_secret(&workload_svid))
+            .map_err(|_error| -> FilterError { "workflow_delegation: invalid outbound SPIFFE JWT-SVID".into() })?;
+        workload_svid_header.set_sensitive(true);
         ctx.request_headers_to_remove.push(self.session_header.clone());
         ctx.request_headers_to_remove.push(self.workflow_id_header.clone());
         ctx.request_headers_to_remove.push(self.targets_header.clone());
         ctx.request_headers_to_remove.push(self.scope_header.clone());
         ctx.request_headers_to_remove.push(self.subject_token_header.clone());
+        ctx.request_headers_to_remove
+            .push(HeaderName::from_static(SPIFFE_JWT_SVID_HEADER));
         ctx.request_headers_to_remove.push(header::AUTHORIZATION);
         ctx.request_headers_to_set.push((header::AUTHORIZATION, authorization));
+        ctx.request_headers_to_set
+            .push((HeaderName::from_static(SPIFFE_JWT_SVID_HEADER), workload_svid_header));
         ctx.set_metadata("workflow_delegation.applied", "true");
         ctx.set_metadata("workflow_delegation.workflow_id", workflow_id);
         ctx.set_metadata("workflow_delegation.target", target);
@@ -518,10 +562,14 @@ impl HttpFilter for WorkflowDelegationFilter {
 
     async fn on_response(&self, ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
         if ctx.get_metadata("workflow_delegation.applied") == Some("true") {
-            let removed = ctx
-                .response_header
-                .as_mut()
-                .is_some_and(|response| response.headers.remove(header::AUTHORIZATION).is_some());
+            let removed = ctx.response_header.as_mut().is_some_and(|response| {
+                let authorization_removed = response.headers.remove(header::AUTHORIZATION).is_some();
+                let workload_svid_removed = response
+                    .headers
+                    .remove(HeaderName::from_static(SPIFFE_JWT_SVID_HEADER))
+                    .is_some();
+                authorization_removed || workload_svid_removed
+            });
             ctx.response_headers_modified |= removed;
         }
         Ok(FilterAction::Continue)
@@ -534,6 +582,7 @@ fn validate_context_header(field: &str, value: &str) -> Result<HeaderName, Filte
         .map_err(|error| -> FilterError { format!("workflow_delegation: invalid {field}: {error}").into() })?;
     if praxis_core::reserved_headers::is_reserved(header.as_str())
         || header == header::AUTHORIZATION
+        || header.as_str() == SPIFFE_JWT_SVID_HEADER
         || header.as_str().len() > 128
     {
         return Err(format!("workflow_delegation: {field} must be a non-reserved context header").into());
@@ -568,18 +617,27 @@ fn validate_limits(timeout_ms: u64, max_lifetime_seconds: u64) -> Result<(), Fil
     clippy::too_many_lines,
     reason = "target validation builds one normalized policy map"
 )]
-fn validate_targets(configs: Vec<TargetConfig>) -> Result<HashMap<String, TargetPolicy>, FilterError> {
+fn validate_targets(
+    configs: Vec<TargetConfig>,
+) -> Result<(HashMap<String, TargetPolicy>, HashMap<String, String>), FilterError> {
     if configs.is_empty() {
         return Err("workflow_delegation: targets must not be empty".into());
     }
     let mut targets = HashMap::with_capacity(configs.len());
+    let mut workload_svid_audiences = HashMap::with_capacity(configs.len());
     for config in configs {
         let default_scopes = validate_configured_scopes(config.default_scopes)?;
         let allowed_scopes = validate_configured_scopes(config.allowed_scopes)?;
+        let workload_svid_audience = config
+            .workload_jwt_svid_audience
+            .unwrap_or_else(|| config.cluster.clone());
         if config.cluster.trim().is_empty()
             || config.cluster.trim() != config.cluster
             || config.audience.trim().is_empty()
             || config.audience.bytes().any(|byte| byte.is_ascii_whitespace())
+            || workload_svid_audience.trim().is_empty()
+            || workload_svid_audience.trim() != workload_svid_audience
+            || workload_svid_audience.bytes().any(|byte| byte.is_ascii_whitespace())
             || allowed_scopes.is_empty()
             || default_scopes.iter().any(|scope| !allowed_scopes.contains(scope))
         {
@@ -600,8 +658,9 @@ fn validate_targets(configs: Vec<TargetConfig>) -> Result<HashMap<String, Target
         {
             return Err(format!("workflow_delegation: duplicate target cluster '{}'", config.cluster).into());
         }
+        workload_svid_audiences.insert(config.cluster.clone(), workload_svid_audience);
     }
-    Ok(targets)
+    Ok((targets, workload_svid_audiences))
 }
 
 /// Validate a configured target scope list as unique, non-empty tokens.
@@ -723,6 +782,27 @@ fn is_valid_bearer_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/'))
 }
 
+/// Validate the compact JWT shape returned by the SPIFFE Workload API.
+fn is_valid_jwt_svid(token: &str) -> bool {
+    let mut segments = token.split('.');
+    let Some(header) = segments.next() else {
+        return false;
+    };
+    let Some(claims) = segments.next() else {
+        return false;
+    };
+    let Some(signature) = segments.next() else {
+        return false;
+    };
+    segments.next().is_none()
+        && [header, claims, signature].iter().all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+}
+
 #[cfg(test)]
 #[expect(clippy::allow_attributes, reason = "test-only lint relaxations")]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
@@ -764,17 +844,19 @@ mod tests {
                 .expect("default_scopes may be omitted to require an explicit request scope");
         assert!(target_without_default.default_scopes.is_empty());
 
-        let valid_without_default = validate_targets(vec![TargetConfig {
+        let (valid_without_default, _) = validate_targets(vec![TargetConfig {
             cluster: "agent-c".to_owned(),
             audience: "agent-c".to_owned(),
+            workload_jwt_svid_audience: None,
             default_scopes: Vec::new(),
             allowed_scopes: vec!["agent.invoke".to_owned()],
         }]);
         valid_without_default.expect("empty defaults are valid when callers provide scopes explicitly");
 
-        let default_outside_allowlist = validate_targets(vec![TargetConfig {
+        let (default_outside_allowlist, _) = validate_targets(vec![TargetConfig {
             cluster: "agent-c".to_owned(),
             audience: "agent-c".to_owned(),
+            workload_jwt_svid_audience: None,
             default_scopes: vec!["diagnostics.read".to_owned()],
             allowed_scopes: vec!["agent.invoke".to_owned()],
         }]);

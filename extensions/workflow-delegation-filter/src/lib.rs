@@ -30,7 +30,8 @@ use praxis_filter::export_filters;
 pub use session::{DelegationSession, DelegationSessionId, DelegationStatus, ExecutionCredential, Secret, SecretRef};
 pub use store::{CredentialStore, DelegationStore, InMemoryCredentialStore, InMemoryDelegationStore, StoreError};
 pub use workload_auth::{
-    AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, WorkloadAuthError, WorkloadAuthenticator,
+    AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, SpiffeWorkloadApiTokenProvider, WorkloadAuthError,
+    WorkloadAuthenticator, WorkloadTokenProvider,
 };
 
 export_filters! {

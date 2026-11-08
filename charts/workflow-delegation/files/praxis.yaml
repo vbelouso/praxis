@@ -44,6 +44,7 @@ filter_chains:
         targets:
           - cluster: agent-a
             audience: agent-a
+            workload_jwt_svid_audience: agent-a
             default_scopes:
               - agent.invoke
             allowed_scopes:
@@ -51,6 +52,7 @@ filter_chains:
               - diagnostics.read
           - cluster: agent-b
             audience: agent-b
+            workload_jwt_svid_audience: agent-b
             default_scopes:
               - agent.invoke
             allowed_scopes:

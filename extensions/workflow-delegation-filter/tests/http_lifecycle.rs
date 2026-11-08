@@ -21,7 +21,7 @@ mod tests {
         AuthenticatedWorkload, AuthorizationError, AuthorizationServer, DelegationManager, EstablishDelegationRequest,
         ExecutionCredential, InMemoryCredentialStore, InMemoryDelegationStore, RefreshRequest, RenewableAuthorization,
         RenewedAuthorization, TargetCredentialRequest, TargetPolicy, WorkflowDelegationFilter, WorkloadAuthError,
-        WorkloadAuthenticator,
+        WorkloadAuthenticator, WorkloadTokenProvider,
     };
     use secrecy::{ExposeSecret as _, SecretString};
 
@@ -38,6 +38,21 @@ mod tests {
                 .parse()
                 .map_err(|_error| WorkloadAuthError::InvalidCredential)?;
             Ok(AuthenticatedWorkload::new(identity))
+        }
+    }
+
+    /// Test-only replacement for Workload API JWT-SVID issuance.
+    struct TestWorkloadTokenProvider;
+
+    #[async_trait]
+    impl WorkloadTokenProvider for TestWorkloadTokenProvider {
+        async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadAuthError> {
+            if audience != "agent" {
+                return Err(WorkloadAuthError::InvalidCredential);
+            }
+            Ok(SecretString::new(
+                "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl".into(),
+            ))
         }
     }
 
@@ -128,12 +143,15 @@ mod tests {
                     targets.clone(),
                     300,
                 );
-                Ok(Box::new(WorkflowDelegationFilter::with_manager(
-                    manager,
-                    targets,
-                    "test-client".to_owned(),
-                    Arc::new(TestWorkload),
-                )))
+                Ok(Box::new(
+                    WorkflowDelegationFilter::with_manager(
+                        manager,
+                        targets,
+                        "test-client".to_owned(),
+                        Arc::new(TestWorkload),
+                    )
+                    .with_workload_token_provider(Arc::new(TestWorkloadTokenProvider)),
+                ))
             })),
         )?;
         let proxy = start_proxy_with_registry(&config, &registry);
@@ -166,6 +184,10 @@ mod tests {
         assert!(
             downstream.contains("authorization: bearer target-token"),
             "Agent must receive the target credential"
+        );
+        assert!(
+            downstream.contains("x-spiffe-jwt-svid: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl"),
+            "Agent must receive Praxis's SPIFFE JWT-SVID separately from the target credential"
         );
         for internal in ["x-workflow-", "initial-token", "renewable-secret", "test-jwt-svid"] {
             assert!(

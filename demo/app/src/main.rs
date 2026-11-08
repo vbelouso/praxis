@@ -8,7 +8,10 @@ use axum::{
     routing::{get, post},
 };
 use jsonwebtoken::{
-    Algorithm, DecodingKey, Validation, crypto::CryptoProvider, crypto::aws_lc, decode, decode_header, jwk::JwkSet,
+    Algorithm, DecodingKey, Validation,
+    crypto::{CryptoProvider, aws_lc},
+    decode, decode_header,
+    jwk::JwkSet,
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -25,6 +28,7 @@ const SESSION_HEADER: &str = "x-workflow-delegation-session";
 const WORKFLOW_HEADER: &str = "x-workflow-id";
 const TARGETS_HEADER: &str = "x-workflow-targets";
 const SCOPE_HEADER: &str = "x-workflow-scope";
+const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
 const ORCHESTRATOR_JWT_SVID_AUDIENCE: &str = "workflow-orchestrator";
 
 /// Emit one structured trace line so every hop is independently auditable.
@@ -105,6 +109,8 @@ struct AgentConfig {
     audience: String,
     issuer: String,
     required_scope: String,
+    workload_jwt_svid_audience: String,
+    expected_caller_spiffe_id: String,
     verifier: JwtVerifier,
 }
 
@@ -352,7 +358,8 @@ impl JwtVerifier {
         let jwk = key_set
             .find(&key_id)
             .ok_or(ApiError::new(StatusCode::UNAUTHORIZED, "unknown signing key"))?;
-        let key = DecodingKey::from_jwk(jwk).map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid signing key"))?;
+        let key =
+            DecodingKey::from_jwk(jwk).map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid signing key"))?;
         let mut validation = Validation::new(Algorithm::RS256);
         validation.leeway = 0;
         validation.set_issuer(&[&self.issuer]);
@@ -391,9 +398,7 @@ async fn run() -> Result<(), String> {
         "orchestrator" => Role::Orchestrator(Arc::new(orchestrator_config(client.clone())?)),
         "agent-a" | "agent-b" => Role::Agent(Arc::new(agent_config(&role_name, client.clone())?)),
         _ => {
-            return Err(
-                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, or acme-agent".to_owned(),
-            );
+            return Err("APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, or acme-agent".to_owned());
         },
     };
     let app_state = AppState {
@@ -672,6 +677,8 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
     let audience = required_env(&format!("{prefix}_OAUTH_AUDIENCE"))?;
     let issuer = required_env(&format!("{prefix}_OAUTH_ISSUER"))?;
     let required_scope = env::var(format!("{prefix}_REQUIRED_SCOPE")).unwrap_or_else(|_| "agent.invoke".to_owned());
+    let workload_jwt_svid_audience = required_env(&format!("{prefix}_WORKLOAD_JWT_SVID_AUDIENCE"))?;
+    let expected_caller_spiffe_id = required_env(&format!("{prefix}_EXPECTED_CALLER_SPIFFE_ID"))?;
     let jwks_url = required_https_url(&format!("{prefix}_JWKS_URL"))?;
     let verifier = JwtVerifier {
         client,
@@ -684,6 +691,8 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
         audience,
         issuer,
         required_scope,
+        workload_jwt_svid_audience,
+        expected_caller_spiffe_id,
         verifier,
     })
 }
@@ -717,7 +726,7 @@ async fn agent_card(State(state): State<AppState>) -> Response {
         ),
         Role::Agent(config) => (
             if config.name == "agent-a" { "Agent A" } else { "Agent B" },
-            "PoC A2A worker requiring a short-lived RHBK OAuth access token.",
+            "Accepts a workflow step through Praxis delegation.",
             match config.name.as_str() {
                 "agent-a" => env::var("AGENT_A_PUBLIC_URL").unwrap_or_else(|_| "https://agent-a.invalid".to_owned()),
                 _ => env::var("AGENT_B_PUBLIC_URL").unwrap_or_else(|_| "https://agent-b.invalid".to_owned()),
@@ -732,7 +741,13 @@ async fn agent_card(State(state): State<AppState>) -> Response {
         "capabilities": {"streaming": false, "pushNotifications": false},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain", "application/json"],
-        "securitySchemes": {"bearerAuth": {"httpAuthSecurityScheme": {"scheme": "Bearer", "bearerFormat": "JWT"}}},
+        "securitySchemes": {"bearerAuth": {
+            "httpAuthSecurityScheme": {
+                "description": "Caller SPIFFE JWT-SVID used to authenticate to Praxis.",
+                "scheme": "Bearer",
+                "bearerFormat": "JWT"
+            }
+        }},
         "securityRequirements": [{"schemes": {"bearerAuth": {"list": []}}}],
         "skills": [{
             "id": "workflow.execute",
@@ -1157,32 +1172,7 @@ async fn fetch_workload_token(audience: &str) -> Result<Zeroizing<String>, ()> {
 }
 
 async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRequest) -> Result<Response, ApiError> {
-    let token = bearer_token(&headers)?;
-    let claims = config.verifier.verify(token.as_str()).await?;
-    let scopes = claims.scope.as_deref().unwrap_or_default().split_ascii_whitespace();
-    if !scopes.into_iter().any(|scope| scope == config.required_scope) {
-        trace(
-            &config.name,
-            "delegated_request_denied",
-            json!({"reason": "required target scope missing", "required_scope": config.required_scope,
-                   "presented_scope": claims.scope}),
-        );
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "required target scope missing"));
-    }
-    if claims.iss != config.issuer
-        || !audiences(&claims.aud)
-            .iter()
-            .any(|audience| audience == &config.audience)
-    {
-        trace(
-            &config.name,
-            "delegated_request_denied",
-            json!({"reason": "target token claims mismatch", "expected_issuer": config.issuer,
-                   "presented_issuer": claims.iss, "expected_audience": config.audience,
-                   "presented_audience": claims.aud}),
-        );
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "target token claims mismatch"));
-    }
+    let (caller_spiffe_id, claims, token) = authenticate_agent_request(config, &headers).await?;
     let internal_headers_absent = [
         WORKFLOW_HEADER,
         SESSION_HEADER,
@@ -1213,6 +1203,7 @@ async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRe
         json!({
             "expected_audience": config.audience,
             "required_scope": config.required_scope,
+            "caller_spiffe_id": caller_spiffe_id,
             "internal_headers_absent": internal_headers_absent,
             "inspected_internal_headers": [
                 WORKFLOW_HEADER, SESSION_HEADER, TARGETS_HEADER, SCOPE_HEADER, SUBJECT_TOKEN_HEADER
@@ -1223,6 +1214,7 @@ async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRe
     );
     let evidence = json!({
         "agent": config.name,
+        "caller_spiffe_id": caller_spiffe_id,
         "audience": config.audience,
         "expires_at": claims.exp,
         "subject": claims.sub,
@@ -1255,6 +1247,77 @@ fn audiences(value: &Value) -> Vec<String> {
     }
 }
 
+/// Validate Praxis's JWT-SVID and the target-specific OAuth access token.
+async fn authenticate_agent_request(
+    config: &AgentConfig,
+    headers: &HeaderMap,
+) -> Result<(String, Claims, Zeroizing<String>), ApiError> {
+    let caller_spiffe_id =
+        authenticate_workload_jwt_svid(headers, SPIFFE_JWT_SVID_HEADER, &config.workload_jwt_svid_audience).await?;
+    if caller_spiffe_id != config.expected_caller_spiffe_id {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "caller workload identity is not authorized",
+        ));
+    }
+
+    let token = bearer_token(headers)?;
+    let claims = config.verifier.verify(token.as_str()).await?;
+    let scopes = claims.scope.as_deref().unwrap_or_default().split_ascii_whitespace();
+    if !scopes.into_iter().any(|scope| scope == config.required_scope) {
+        trace(
+            &config.name,
+            "delegated_request_denied",
+            json!({"reason": "required target scope missing", "required_scope": config.required_scope,
+                   "presented_scope": claims.scope}),
+        );
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "required target scope missing"));
+    }
+    if claims.iss != config.issuer
+        || !audiences(&claims.aud)
+            .iter()
+            .any(|audience| audience == &config.audience)
+    {
+        trace(
+            &config.name,
+            "delegated_request_denied",
+            json!({"reason": "target token claims mismatch", "expected_issuer": config.issuer,
+                   "presented_issuer": claims.iss, "expected_audience": config.audience,
+                   "presented_audience": claims.aud}),
+        );
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "target token claims mismatch"));
+    }
+    Ok((caller_spiffe_id, claims, token))
+}
+
+/// Validate one raw JWT-SVID with the local SPIFFE Workload API.
+async fn authenticate_workload_jwt_svid(
+    headers: &HeaderMap,
+    header_name: &str,
+    audience: &str,
+) -> Result<String, ApiError> {
+    let mut values = headers.get_all(header_name).iter();
+    let token = values
+        .next()
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty() && !value.contains(char::is_whitespace))
+        .ok_or(ApiError::new(StatusCode::UNAUTHORIZED, "workload JWT-SVID required"))?;
+    if values.next().is_some() {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "one workload JWT-SVID required",
+        ));
+    }
+    let client = WorkloadApiClient::connect_env()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SPIFFE Workload API unavailable"))?;
+    let validated = client
+        .validate_jwt_token(audience, token)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid workload JWT-SVID"))?;
+    Ok(validated.spiffe_id().to_string())
+}
+
 fn bearer_token(headers: &HeaderMap) -> Result<Zeroizing<String>, ApiError> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values
@@ -1262,7 +1325,10 @@ fn bearer_token(headers: &HeaderMap) -> Result<Zeroizing<String>, ApiError> {
         .and_then(|value| value.to_str().ok())
         .ok_or(ApiError::new(StatusCode::UNAUTHORIZED, "Bearer credential required"))?;
     if values.next().is_some() {
-        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "one Bearer credential required"));
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "one Bearer credential required",
+        ));
     }
     let (scheme, token) = value
         .split_once(' ')
@@ -1279,7 +1345,11 @@ async fn get_task(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let Role::Orchestrator(_) = &state.role else {
-        return Err(ApiError::with_reason(StatusCode::NOT_FOUND, "task not found", "TASK_NOT_FOUND"));
+        return Err(ApiError::with_reason(
+            StatusCode::NOT_FOUND,
+            "task not found",
+            "TASK_NOT_FOUND",
+        ));
     };
     if headers.get("A2A-Version").and_then(|value| value.to_str().ok()) != Some(A2A_VERSION) {
         return Err(ApiError::with_reason(
@@ -1290,9 +1360,11 @@ async fn get_task(
     }
     let caller_spiffe_id = authenticate_caller(&headers).await?;
     let tasks = state.tasks.read().await;
-    let record = tasks
-        .get(&task_id)
-        .ok_or(ApiError::with_reason(StatusCode::NOT_FOUND, "task not found", "TASK_NOT_FOUND"))?;
+    let record = tasks.get(&task_id).ok_or(ApiError::with_reason(
+        StatusCode::NOT_FOUND,
+        "task not found",
+        "TASK_NOT_FOUND",
+    ))?;
     if !record.caller_spiffe_id.is_empty() && record.caller_spiffe_id != caller_spiffe_id {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "task belongs to another caller"));
     }
@@ -1300,15 +1372,7 @@ async fn get_task(
 }
 
 async fn authenticate_caller(headers: &HeaderMap) -> Result<String, ApiError> {
-    let token = bearer_token(headers)?;
-    let client = WorkloadApiClient::connect_env()
-        .await
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SPIFFE Workload API unavailable"))?;
-    let validated = client
-        .validate_jwt_token(ORCHESTRATOR_JWT_SVID_AUDIENCE, token.as_str())
-        .await
-        .map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid workload JWT-SVID"))?;
-    Ok(validated.spiffe_id().to_string())
+    authenticate_workload_jwt_svid(headers, header::AUTHORIZATION.as_str(), ORCHESTRATOR_JWT_SVID_AUDIENCE).await
 }
 
 async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: axum::extract::Request) -> Response {

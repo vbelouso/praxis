@@ -40,6 +40,41 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: wait-for-spiffe
+          image: {{ $root.Values.images.app | quote }}
+          imagePullPolicy: {{ $root.Values.images.pullPolicy }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              remaining={{ $root.Values.spiffe.registration.waitSeconds }}
+              until /usr/local/bin/workflow-delegation-a2a-poc >/dev/null 2>&1; do
+                if [ "$remaining" -le 0 ]; then
+                  echo "{{ $role }} SPIFFE registration timed out" >&2
+                  exit 1
+                fi
+                sleep 2
+                remaining=$((remaining - 2))
+              done
+          env:
+            - name: APP_ROLE
+              value: workload-check
+            - name: WORKLOAD_CHECK_AUDIENCE
+              {{- if eq $role "praxis" }}
+              value: {{ $root.Values.spiffe.audience | quote }}
+              {{- else if eq $role "orchestrator" }}
+              value: workflow-orchestrator
+              {{- else }}
+              value: {{ $role | quote }}
+              {{- end }}
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
+          volumeMounts:
+            {{- include "wd.spiffeMount" $root | nindent 12 }}
+          resources:
+            {{- toYaml $root.Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" $root | nindent 12 }}
       containers:
         - name: {{ $role }}
           image: {{ ternary $root.Values.images.praxis $root.Values.images.app (eq $role "praxis") | quote }}
@@ -55,10 +90,9 @@ spec:
           env:
             - name: E2E_CAPTURE_TOKENS
               value: {{ $root.Values.test.captureTokens | quote }}
-            {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
-            {{- else }}
+            {{- if and (ne $role "praxis") (ne $role "orchestrator") }}
             - name: APP_ROLE
               value: {{ $role }}
             {{- $prefix := upper (replace "-" "_" $role) }}
@@ -70,10 +104,13 @@ spec:
               value: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" $root) | quote }}
             - name: {{ $prefix }}_REQUIRED_SCOPE
               value: agent.invoke
+            - name: {{ $prefix }}_WORKLOAD_JWT_SVID_AUDIENCE
+              value: {{ $role | quote }}
+            - name: {{ $prefix }}_EXPECTED_CALLER_SPIFFE_ID
+              value: {{ printf "spiffe://%s/ns/%s/sa/%s-praxis" $root.Values.spiffe.trustDomain $root.Release.Namespace (include "wd.name" $root) | quote }}
             - name: {{ $prefix }}_PUBLIC_URL
               value: {{ printf "https://%s/%s" (include "wd.praxisHost" $root) $role | quote }}
             {{- end }}
-          {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
           volumeMounts:
             {{- include "wd.spiffeMount" $root | nindent 12 }}
             {{- if eq $role "praxis" }}
@@ -81,7 +118,6 @@ spec:
               mountPath: /etc/praxis
               readOnly: true
             {{- end }}
-          {{- end }}
           readinessProbe:
             {{- if eq $role "praxis" }}
             tcpSocket:
@@ -97,7 +133,6 @@ spec:
             {{- toYaml $root.Values.resources | nindent 12 }}
           securityContext:
             {{- include "wd.security" $root | nindent 12 }}
-      {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
       volumes:
         {{- include "wd.spiffeVolume" $root | nindent 8 }}
         {{- if eq $role "praxis" }}
@@ -108,7 +143,6 @@ spec:
               - key: praxis.yaml
                 path: config.yaml
         {{- end }}
-      {{- end }}
 ---
 apiVersion: v1
 kind: Service
