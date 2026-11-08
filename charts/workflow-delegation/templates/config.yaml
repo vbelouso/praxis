@@ -25,6 +25,16 @@ data:
   PRAXIS_BASE_URL: {{ printf "https://%s" (include "wd.praxisHost" .) | quote }}
   AGENT_A_PRAXIS_URL: {{ printf "https://%s/agent-a" (include "wd.praxisHost" .) | quote }}
   AGENT_B_PRAXIS_URL: {{ printf "https://%s/agent-b" (include "wd.praxisHost" .) | quote }}
+  {{- $praxis := tpl (.Files.Get "files/praxis.yaml") . | fromYaml }}
+  {{- range $chain := $praxis.filter_chains }}
+  {{- range $filter := $chain.filters }}
+  {{- if eq $filter.filter "workflow_delegation" }}
+  {{- range $target := $filter.targets }}
+  {{ printf "%s_OAUTH_AUDIENCE" ($target.cluster | replace "-" "_" | upper) }}: {{ $target.audience | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
   ORCHESTRATOR_PUBLIC_URL: {{ printf "https://%s" (include "wd.orchestratorHost" .) | quote }}
   POC_WORKFLOW_ID_PREFIX: {{ .Release.Name | quote }}
   WAIT_FOR_SUBJECT_EXPIRY: "true"

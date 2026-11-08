@@ -617,6 +617,10 @@ fn validate_limits(timeout_ms: u64, max_lifetime_seconds: u64) -> Result<(), Fil
     clippy::too_many_lines,
     reason = "target validation builds one normalized policy map"
 )]
+#[expect(
+    clippy::type_complexity,
+    reason = "target validation returns policy and workload audience maps together"
+)]
 fn validate_targets(
     configs: Vec<TargetConfig>,
 ) -> Result<(HashMap<String, TargetPolicy>, HashMap<String, String>), FilterError> {
@@ -844,7 +848,7 @@ mod tests {
                 .expect("default_scopes may be omitted to require an explicit request scope");
         assert!(target_without_default.default_scopes.is_empty());
 
-        let (valid_without_default, _) = validate_targets(vec![TargetConfig {
+        let valid_without_default = validate_targets(vec![TargetConfig {
             cluster: "agent-c".to_owned(),
             audience: "agent-c".to_owned(),
             workload_jwt_svid_audience: None,
@@ -853,7 +857,7 @@ mod tests {
         }]);
         valid_without_default.expect("empty defaults are valid when callers provide scopes explicitly");
 
-        let (default_outside_allowlist, _) = validate_targets(vec![TargetConfig {
+        let default_outside_allowlist = validate_targets(vec![TargetConfig {
             cluster: "agent-c".to_owned(),
             audience: "agent-c".to_owned(),
             workload_jwt_svid_audience: None,

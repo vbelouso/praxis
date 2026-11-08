@@ -99,6 +99,8 @@ struct OrchestratorConfig {
     praxis_base_url: String,
     target_a_base_url: String,
     target_b_base_url: String,
+    target_a_audience: String,
+    target_b_audience: String,
     configured_workflow_id: Option<String>,
     wait_after_target_a: bool,
     praxis_jwt_svid_audience: String,
@@ -490,7 +492,7 @@ async fn run_acme_agent() -> Result<(), String> {
     if token_lifetime_seconds < 60 {
         return Err("RHBK Token_A expires too soon to run the PoC".to_owned());
     }
-    let caller_svid = fetch_workload_token(&ORCHESTRATOR_JWT_SVID_AUDIENCE)
+    let caller_svid = fetch_workload_token(ORCHESTRATOR_JWT_SVID_AUDIENCE)
         .await
         .map_err(|_| "caller JWT-SVID fetch failed".to_owned())?;
     let caller_identity = workload_api
@@ -555,7 +557,7 @@ async fn run_acme_agent() -> Result<(), String> {
             return Err("workflow did not complete before the caller deadline".to_owned());
         }
         sleep(Duration::from_secs(5)).await;
-        let caller_svid = fetch_workload_token(&ORCHESTRATOR_JWT_SVID_AUDIENCE)
+        let caller_svid = fetch_workload_token(ORCHESTRATOR_JWT_SVID_AUDIENCE)
             .await
             .map_err(|_| "fresh caller JWT-SVID fetch failed during task polling".to_owned())?;
         let validated_caller = workload_api
@@ -659,6 +661,8 @@ fn orchestrator_config(client: Client) -> Result<OrchestratorConfig, String> {
         praxis_base_url: required_https_url("PRAXIS_BASE_URL")?,
         target_a_base_url: required_https_url("AGENT_A_PRAXIS_URL")?,
         target_b_base_url: required_https_url("AGENT_B_PRAXIS_URL")?,
+        target_a_audience: required_env("AGENT_A_OAUTH_AUDIENCE")?,
+        target_b_audience: required_env("AGENT_B_OAUTH_AUDIENCE")?,
         configured_workflow_id: workflow_id,
         wait_after_target_a: env::var("WAIT_FOR_SUBJECT_EXPIRY")
             .map(|value| value == "true")
@@ -1095,11 +1099,11 @@ async fn call_target(
         .ok_or(())?;
     let evidence: AgentEvidence = serde_json::from_str(artifact_text).map_err(|_| ())?;
     let expected_audience = match target {
-        "agent-a" => env::var("AGENT_A_OAUTH_AUDIENCE").map_err(|_| ())?,
-        "agent-b" => env::var("AGENT_B_OAUTH_AUDIENCE").map_err(|_| ())?,
+        "agent-a" => &config.target_a_audience,
+        "agent-b" => &config.target_b_audience,
         _ => return Err(()),
     };
-    if evidence.audience != expected_audience {
+    if &evidence.audience != expected_audience {
         return Err(());
     }
     Ok(evidence)
@@ -1308,6 +1312,10 @@ async fn authenticate_workload_jwt_svid(
             "one workload JWT-SVID required",
         ));
     }
+    validate_workload_jwt_svid(token, audience).await
+}
+
+async fn validate_workload_jwt_svid(token: &str, audience: &str) -> Result<String, ApiError> {
     let client = WorkloadApiClient::connect_env()
         .await
         .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SPIFFE Workload API unavailable"))?;
@@ -1372,7 +1380,8 @@ async fn get_task(
 }
 
 async fn authenticate_caller(headers: &HeaderMap) -> Result<String, ApiError> {
-    authenticate_workload_jwt_svid(headers, header::AUTHORIZATION.as_str(), ORCHESTRATOR_JWT_SVID_AUDIENCE).await
+    let token = bearer_token(headers)?;
+    validate_workload_jwt_svid(token.as_str(), ORCHESTRATOR_JWT_SVID_AUDIENCE).await
 }
 
 async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: axum::extract::Request) -> Response {
@@ -1424,6 +1433,20 @@ fn json_response(status: StatusCode, content_type: &str, body: Value) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bearer_parser_extracts_only_one_well_formed_credential() {
+        let mut headers = HeaderMap::new();
+        assert!(bearer_token(&headers).is_err());
+        for value in ["jwt-svid", "Basic jwt-svid", "Bearer", "Bearer ", "Bearer two tokens"] {
+            headers.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+            assert!(bearer_token(&headers).is_err());
+        }
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer jwt-svid"));
+        assert_eq!(bearer_token(&headers).unwrap().as_str(), "jwt-svid");
+        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer other"));
+        assert!(bearer_token(&headers).is_err());
+    }
 
     /// The HTTP binding requires the `google.rpc.Status` envelope, carrying a
     /// `google.rpc.ErrorInfo` detail that names the A2A error type.

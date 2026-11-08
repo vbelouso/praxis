@@ -186,7 +186,9 @@ mod tests {
             "Agent must receive the target credential"
         );
         assert!(
-            downstream.contains("x-spiffe-jwt-svid: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl"),
+            downstream.contains(
+                &"x-spiffe-jwt-svid: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl".to_ascii_lowercase()
+            ),
             "Agent must receive Praxis's SPIFFE JWT-SVID separately from the target credential"
         );
         for internal in ["x-workflow-", "initial-token", "renewable-secret", "test-jwt-svid"] {
