@@ -22,6 +22,8 @@ insecure_options:
 filter_chains:
   - name: workflow
     filters:
+      - filter: request_id
+
       - filter: access_log
 
       - filter: router

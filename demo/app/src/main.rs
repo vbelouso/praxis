@@ -2,6 +2,7 @@ use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration}
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -399,6 +400,9 @@ async fn run() -> Result<(), String> {
     if role_name == "acme-agent" {
         return run_acme_agent().await;
     }
+    if role_name == "mas-spiffe-proxy" {
+        return run_mas_spiffe_proxy().await;
+    }
     let client = Client::builder()
         .https_only(true)
         .timeout(Duration::from_secs(30))
@@ -408,7 +412,10 @@ async fn run() -> Result<(), String> {
         "orchestrator" => Role::Orchestrator(Arc::new(orchestrator_config(client.clone())?)),
         "agent-a" | "agent-b" => Role::Agent(Arc::new(agent_config(&role_name, client.clone())?)),
         _ => {
-            return Err("APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, or acme-agent".to_owned());
+            return Err(
+                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, acme-agent, or mas-spiffe-proxy"
+                    .to_owned(),
+            );
         },
     };
     let app_state = AppState {
@@ -435,6 +442,269 @@ async fn run() -> Result<(), String> {
     axum::serve(listener, app)
         .await
         .map_err(|_| "HTTP server stopped".to_owned())
+}
+
+const MAX_MAS_PROXY_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+#[derive(Clone)]
+struct MasSpiffeProxyState {
+    client: Client,
+    audience: String,
+    praxis_base_url: String,
+    public_base_url: String,
+    agent_card_urls: HashMap<String, String>,
+}
+
+async fn run_mas_spiffe_proxy() -> Result<(), String> {
+    let client = Client::builder()
+        .timeout(Duration::from_secs(900))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "unable to create MAS SPIFFE proxy client".to_owned())?;
+    let state = MasSpiffeProxyState {
+        client,
+        audience: required_env("MAS_SPIFFE_PROXY_AUDIENCE")?,
+        praxis_base_url: required_http_url("MAS_SPIFFE_PROXY_PRAXIS_URL")?,
+        public_base_url: required_http_url("MAS_SPIFFE_PROXY_PUBLIC_URL")?,
+        agent_card_urls: HashMap::from([
+            (
+                "agent-a".to_owned(),
+                required_http_url("MAS_SPIFFE_PROXY_AGENT_A_CARD_URL")?,
+            ),
+            (
+                "agent-b".to_owned(),
+                required_http_url("MAS_SPIFFE_PROXY_AGENT_B_CARD_URL")?,
+            ),
+        ]),
+    };
+    let app = Router::new()
+        .route("/healthz", get(health))
+        .fallback(mas_spiffe_proxy_fallback)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_MAS_PROXY_BODY_BYTES))
+        .with_state(state);
+    let address: SocketAddr = env::var("LISTEN_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8082".to_owned())
+        .parse()
+        .map_err(|_| "LISTEN_ADDR is invalid".to_owned())?;
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .map_err(|_| "unable to bind MAS SPIFFE proxy listener".to_owned())?;
+    println!("MAS SPIFFE proxy listening");
+    axum::serve(listener, app)
+        .await
+        .map_err(|_| "MAS SPIFFE proxy stopped".to_owned())
+}
+
+fn required_http_url(name: &str) -> Result<String, String> {
+    let value = required_env(name)?;
+    if !(value.starts_with("http://") || value.starts_with("https://")) || value.ends_with('/') {
+        return Err(format!(
+            "{name} must be an absolute HTTP(S) URL without a trailing slash"
+        ));
+    }
+    Ok(value)
+}
+
+async fn mas_spiffe_proxy_fallback(
+    State(state): State<MasSpiffeProxyState>,
+    request: axum::extract::Request,
+) -> Response {
+    let path = request.uri().path().to_owned();
+    let Some(agent) = mas_proxy_agent_for_path(&path) else {
+        return ApiError::new(StatusCode::NOT_FOUND, "resource not found").into_response();
+    };
+    if request.method() == axum::http::Method::GET && path.ends_with("/.well-known/agent-card.json") {
+        return mas_spiffe_proxy_agent_card(&state, agent).await;
+    }
+
+    let request_id = Uuid::new_v4().to_string();
+    let method = match reqwest::Method::from_bytes(request.method().as_str().as_bytes()) {
+        Ok(method) => method,
+        Err(_) => return ApiError::new(StatusCode::BAD_REQUEST, "invalid HTTP method").into_response(),
+    };
+    let mut target_url = format!("{}{}", state.praxis_base_url, path);
+    if let Some(query) = request.uri().query() {
+        target_url.push('?');
+        target_url.push_str(query);
+    }
+    let headers = request.headers().clone();
+    let body = match axum::body::to_bytes(request.into_body(), MAX_MAS_PROXY_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(_) => return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "request body is too large").into_response(),
+    };
+    let token = match fetch_workload_token(&state.audience).await {
+        Ok(token) => token,
+        Err(_) => {
+            trace(
+                "mas-spiffe-proxy",
+                "svid_unavailable",
+                json!({"request_id": request_id, "path": path}),
+            );
+            return ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "worker workload identity is unavailable",
+            )
+            .into_response();
+        },
+    };
+    let authorization = match HeaderValue::from_str(&format!("Bearer {}", token.as_str())) {
+        Ok(value) => value,
+        Err(_) => {
+            trace(
+                "mas-spiffe-proxy",
+                "svid_invalid",
+                json!({"request_id": request_id, "path": path}),
+            );
+            return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "worker workload identity is invalid")
+                .into_response();
+        },
+    };
+    let request_id_header = match HeaderValue::from_str(&request_id) {
+        Ok(value) => value,
+        Err(_) => {
+            return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "unable to create request ID").into_response();
+        },
+    };
+    let mut upstream_request = state
+        .client
+        .request(method, target_url)
+        .header(header::AUTHORIZATION, authorization)
+        .header("x-request-id", request_id_header.clone());
+    for (name, value) in &headers {
+        if should_forward_mas_proxy_request_header(name.as_str(), &headers) {
+            upstream_request = upstream_request.header(name, value);
+        }
+    }
+    let upstream = match upstream_request.body(body).send().await {
+        Ok(response) => response,
+        Err(_) => {
+            trace(
+                "mas-spiffe-proxy",
+                "upstream_error",
+                json!({"request_id": request_id, "path": path}),
+            );
+            return ApiError::new(StatusCode::BAD_GATEWAY, "Praxis request failed").into_response();
+        },
+    };
+    let status = upstream.status();
+    let upstream_headers = upstream.headers().clone();
+    let response_body = Body::from_stream(upstream.bytes_stream());
+    let mut response = Response::new(response_body);
+    *response.status_mut() = status;
+    for (name, value) in &upstream_headers {
+        if !is_hop_by_hop_header(name.as_str(), &upstream_headers) {
+            response.headers_mut().append(name.clone(), value.clone());
+        }
+    }
+    response
+        .headers_mut()
+        .insert(axum::http::HeaderName::from_static("x-request-id"), request_id_header);
+    trace(
+        "mas-spiffe-proxy",
+        "praxis_response",
+        json!({"request_id": request_id, "path": path, "status": status.as_u16()}),
+    );
+    response
+}
+
+fn mas_proxy_agent_for_path(path: &str) -> Option<&'static str> {
+    ["agent-a", "agent-b"].into_iter().find(|agent| {
+        if path == format!("/{agent}") || path == format!("/{agent}/") {
+            return true;
+        }
+        let Some(suffix) = path.strip_prefix(&format!("/{agent}/")) else {
+            return false;
+        };
+        suffix.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment != "."
+                && segment != ".."
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b':'))
+        })
+    })
+}
+
+fn should_forward_mas_proxy_request_header(name: &str, headers: &HeaderMap) -> bool {
+    !is_hop_by_hop_header(name, headers)
+        && !matches!(
+            name,
+            "authorization"
+                | "cookie"
+                | "host"
+                | "content-length"
+                | "x-api-key"
+                | "x-request-id"
+                | "x-real-ip"
+                | "forwarded"
+                | "proxy-authorization"
+                | "proxy-connection"
+                | "x-original-url"
+                | "x-rewrite-url"
+        )
+        && !name.starts_with("x-workflow-")
+        && !name.starts_with("x-spiffe-")
+        && !name.starts_with("x-forwarded-")
+        && !name.starts_with("x-auth-")
+        && !name.starts_with("x-access-")
+        && !name.starts_with("x-token-")
+        && !name.starts_with("x-praxis-")
+        && !name.starts_with("x-envoy-")
+}
+
+fn is_hop_by_hop_header(name: &str, headers: &HeaderMap) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+    ) || headers
+        .get(header::CONNECTION)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|connection| {
+            connection
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case(name))
+        })
+}
+
+async fn mas_spiffe_proxy_agent_card(state: &MasSpiffeProxyState, agent: &str) -> Response {
+    let Some(card_url) = state.agent_card_urls.get(agent) else {
+        return ApiError::new(StatusCode::NOT_FOUND, "Agent Card not found").into_response();
+    };
+    let upstream = match state.client.get(card_url).send().await {
+        Ok(response) if response.status().is_success() => response,
+        _ => return ApiError::new(StatusCode::BAD_GATEWAY, "unable to load the Agent Card").into_response(),
+    };
+    let mut card: Value = match upstream.json().await {
+        Ok(card) => card,
+        Err(_) => return ApiError::new(StatusCode::BAD_GATEWAY, "invalid Agent Card response").into_response(),
+    };
+    let Some(interfaces) = card.get_mut("supportedInterfaces").and_then(Value::as_array_mut) else {
+        return ApiError::new(StatusCode::BAD_GATEWAY, "Agent Card has no supported interfaces").into_response();
+    };
+    if interfaces.is_empty() {
+        return ApiError::new(StatusCode::BAD_GATEWAY, "Agent Card has no supported interfaces").into_response();
+    }
+    for interface in interfaces {
+        let Some(binding) = interface.get("protocolBinding").and_then(Value::as_str) else {
+            return ApiError::new(StatusCode::BAD_GATEWAY, "Agent Card interface has no protocol binding")
+                .into_response();
+        };
+        let path = match binding {
+            "HTTP+JSON" => format!("/{agent}"),
+            "JSONRPC" => format!("/{agent}/"),
+            _ => return ApiError::new(StatusCode::BAD_GATEWAY, "Agent Card protocol is not supported").into_response(),
+        };
+        interface["url"] = json!(format!("{}{path}", state.public_base_url));
+    }
+    Json(card).into_response()
 }
 
 async fn run_acme_agent() -> Result<(), String> {

@@ -68,6 +68,9 @@ test:
 # acceptance test. Set enabled=false to install only the delegation demo.
 mas:
   enabled: true
+  # Enables a MAS worker sidecar that obtains SPIFFE JWT-SVIDs and forwards
+  # A2A traffic through Praxis. MAS API authentication remains OAuth-based.
+  enableSpiffe: false
   imagePullPolicy: Always
   images:
     api: quay.io/redhat-services-prod/mas-tenant/mas-api:latest

@@ -447,7 +447,98 @@ spec:
           volumeMounts:
             - name: shared-storage
               mountPath: /app/shared
+        {{- if .Values.mas.enableSpiffe }}
+        - name: mas-spiffe-proxy
+          image: {{ .Values.images.app | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          ports:
+            - name: proxy
+              containerPort: 8082
+          env:
+            - name: APP_ROLE
+              value: mas-spiffe-proxy
+            - name: LISTEN_ADDR
+              value: 0.0.0.0:8082
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
+            - name: MAS_SPIFFE_PROXY_AUDIENCE
+              value: {{ .Values.spiffe.audience | quote }}
+            - name: MAS_SPIFFE_PROXY_PRAXIS_URL
+              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
+            - name: MAS_SPIFFE_PROXY_PUBLIC_URL
+              value: {{ printf "http://%s-mas-a2a-proxy.%s.svc:8090" $name .Release.Namespace | quote }}
+            - name: MAS_SPIFFE_PROXY_AGENT_A_CARD_URL
+              value: {{ printf "http://%s-agent-a.%s.svc:8080/.well-known/agent-card.json" $name .Release.Namespace | quote }}
+            - name: MAS_SPIFFE_PROXY_AGENT_B_CARD_URL
+              value: {{ printf "http://%s-agent-b.%s.svc:8080/.well-known/agent-card.json" $name .Release.Namespace | quote }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: proxy
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: proxy
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+          volumeMounts:
+            {{- include "wd.spiffeMount" . | nindent 12 }}
+        {{- end }}
       volumes:
         - name: shared-storage
           emptyDir: {}
+        {{- if .Values.mas.enableSpiffe }}
+        {{- include "wd.spiffeVolume" . | nindent 8 }}
+        {{- end }}
+{{- if .Values.mas.enableSpiffe }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-a2a-proxy
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-worker
+  ports:
+    - name: http
+      port: 8090
+      targetPort: proxy
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-mas-a2a-proxy
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-worker
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: mas-api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: mas-worker
+      ports:
+        - protocol: TCP
+          port: 8082
+{{- end }}
 {{- end }}

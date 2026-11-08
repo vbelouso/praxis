@@ -8,6 +8,9 @@
 {{- end -}}
 {{- end -}}
 {{- if .Values.application.enabled -}}
+{{- if and .Values.mas.enableSpiffe (not .Values.mas.enabled) -}}
+{{- fail "mas.enableSpiffe requires mas.enabled" -}}
+{{- end -}}
 {{- $_ := required "images.praxis is required" .Values.images.praxis -}}
 {{- $_ := required "images.app is required" .Values.images.app -}}
 {{- $_ := required "spiffe.trustDomain is required" .Values.spiffe.trustDomain -}}
@@ -22,6 +25,9 @@
 {{- end -}}
 {{- if and (empty .Values.appsDomain) (or (empty .Values.route.praxisHost) (empty .Values.route.orchestratorHost)) -}}
 {{- fail "set appsDomain or both route hosts" -}}
+{{- end -}}
+{{- if and .Values.mas.enabled (empty .Values.appsDomain) (empty .Values.route.masHost) -}}
+{{- fail "set appsDomain or route.masHost when the MAS front door is enabled" -}}
 {{- end -}}
 {{- if .Values.rhbk.bootstrap.enabled -}}
 {{- $_ := required "rhbk.bootstrap.adminSecret is required" .Values.rhbk.bootstrap.adminSecret -}}
