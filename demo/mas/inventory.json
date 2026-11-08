@@ -1,0 +1,47 @@
+{
+  "resources": [
+    {
+      "key": "planning_llm",
+      "category": "llms",
+      "type": "openai_compatible",
+      "name": "Praxis Front Door Planning LLM",
+      "config": {
+        "type": "openai_compatible",
+        "model_name": "qwen2.5-72b-instruct-awq",
+        "max_tokens": 2048,
+        "base_url": "https://vllm-qwen-route-vllm-qwen.apps.ai-dev03.kni.syseng.devcluster.openshift.com/v1"
+      }
+    },
+    {
+      "key": "orchestrator",
+      "category": "nodes",
+      "type": "orchestrator_node",
+      "name": "Praxis Front Door Orchestrator",
+      "config": {
+        "type": "orchestrator_node",
+        "llm": "$resource:planning_llm",
+        "system_message": "Coordinate the connected A2A agents according to their advertised capabilities and the user's request. Synthesize their results into a final answer."
+      }
+    },
+    {
+      "key": "agent_a",
+      "category": "nodes",
+      "type": "a2a_agent_node",
+      "name": "Praxis Front Door A2A Agent A",
+      "config": {
+        "type": "a2a_agent_node",
+        "base_url": "http://workflow-agent-a.workflow-delegation.svc.cluster.local:8080/"
+      }
+    },
+    {
+      "key": "agent_b",
+      "category": "nodes",
+      "type": "a2a_agent_node",
+      "name": "Praxis Front Door A2A Agent B",
+      "config": {
+        "type": "a2a_agent_node",
+        "base_url": "http://workflow-agent-b.workflow-delegation.svc.cluster.local:8080/"
+      }
+    }
+  ]
+}

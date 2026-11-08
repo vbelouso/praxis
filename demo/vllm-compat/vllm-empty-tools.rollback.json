@@ -1,0 +1,45 @@
+{
+  "metadata": {
+    "name": "vllm-qwen-deployment",
+    "namespace": "vllm-qwen"
+  },
+  "spec": {
+    "template": {
+      "metadata": {
+        "annotations": {
+          "vllm-empty-tools-upstream-commit": null
+        }
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "patch-empty-tools",
+            "$patch": "delete"
+          }
+        ],
+        "containers": [
+          {
+            "name": "vllm",
+            "image": "docker.io/vllm/vllm-openai@sha256:55c9bcee9fc66644b139fddae8a7a03e4c0c8a25ab5c64b0ce614554a8abf5d5",
+            "volumeMounts": [
+              {
+                "mountPath": "/usr/local/lib/python3.12/dist-packages/vllm/entrypoints/openai/chat_completion/protocol.py",
+                "$patch": "delete"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "vllm-empty-tools-script",
+            "$patch": "delete"
+          },
+          {
+            "name": "vllm-patched-protocol",
+            "$patch": "delete"
+          }
+        ]
+      }
+    }
+  }
+}

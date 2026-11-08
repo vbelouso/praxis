@@ -1,0 +1,77 @@
+{
+  "metadata": {
+    "name": "vllm-qwen-deployment",
+    "namespace": "vllm-qwen"
+  },
+  "spec": {
+    "template": {
+      "metadata": {
+        "annotations": {
+          "vllm-empty-tools-upstream-commit": "44d9f92e05f45ef45ec11d762011a2179be9d9cc"
+        }
+      },
+      "spec": {
+        "initContainers": [
+          {
+            "name": "patch-empty-tools",
+            "image": "docker.io/vllm/vllm-openai@sha256:55c9bcee9fc66644b139fddae8a7a03e4c0c8a25ab5c64b0ce614554a8abf5d5",
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+              "python3",
+              "/opt/vllm-empty-tools/patch.py",
+              "--output-file",
+              "/patched-vllm/protocol.py"
+            ],
+            "resources": {
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              },
+              "limits": {
+                "cpu": "500m",
+                "memory": "128Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "vllm-empty-tools-script",
+                "mountPath": "/opt/vllm-empty-tools",
+                "readOnly": true
+              },
+              {
+                "name": "vllm-patched-protocol",
+                "mountPath": "/patched-vllm"
+              }
+            ]
+          }
+        ],
+        "containers": [
+          {
+            "name": "vllm",
+            "image": "docker.io/vllm/vllm-openai@sha256:55c9bcee9fc66644b139fddae8a7a03e4c0c8a25ab5c64b0ce614554a8abf5d5",
+            "volumeMounts": [
+              {
+                "name": "vllm-patched-protocol",
+                "mountPath": "/usr/local/lib/python3.12/dist-packages/vllm/entrypoints/openai/chat_completion/protocol.py",
+                "subPath": "protocol.py",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "name": "vllm-empty-tools-script",
+            "configMap": {
+              "name": "vllm-empty-tools-65547-3c573b79"
+            }
+          },
+          {
+            "name": "vllm-patched-protocol",
+            "emptyDir": {}
+          }
+        ]
+      }
+    }
+  }
+}

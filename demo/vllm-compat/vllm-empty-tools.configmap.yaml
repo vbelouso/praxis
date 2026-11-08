@@ -1,0 +1,67 @@
+# ai-dev03 only; namespace vllm-qwen.
+# Backport of vLLM PR #65547 for v0.22.1.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vllm-empty-tools-65547-3c573b79
+  namespace: vllm-qwen
+immutable: true
+data:
+  patch.py: |
+    #!/usr/bin/env python3
+    """Backport vLLM PR #65547's chat-completion normalization to v0.22.1.
+
+    Run in an init container using the serving container's exact image digest.
+    Write the result into a shared volume and mount it over the serving container's
+    vllm/entrypoints/openai/chat_completion/protocol.py using a subPath mount.
+    The installed source file is read only; the container image is not modified.
+    """
+
+    import argparse
+    from importlib.metadata import distribution
+    from pathlib import Path
+
+
+    ORIGINAL = '''        # Reject empty tools array, matching OpenAI API behavior
+            if data.get("tools") == []:
+                raise ValueError(
+                    "`tools` must not be an empty array. "
+                    "Either provide at least one tool or omit the field entirely."
+                )
+    '''
+
+    # Normalization from commit 44d9f92e05f45ef45ec11d762011a2179be9d9cc.
+    # Named tool choices retain the original validation below this block.
+    REPLACEMENT = '''        # Backport vLLM PR #65547: accept an empty tools array.
+            if data.get("tools") == [] and not isinstance(data.get("tool_choice"), dict):
+                data["tools"] = None
+                if data.get("tool_choice") in ("auto", "required"):
+                    data["tool_choice"] = "none"
+    '''
+
+
+    def main():
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--output-file", required=True, type=Path)
+        args = parser.parse_args()
+
+        package = distribution("vllm")
+        if package.version != "0.22.1":
+            raise SystemExit(f"Expected vLLM 0.22.1; found {package.version}. Refusing to patch.")
+        source_path = Path(package.locate_file("vllm/entrypoints/openai/chat_completion/protocol.py"))
+        source = source_path.read_text(encoding="utf-8")
+        if source.count(ORIGINAL) != 1:
+            raise SystemExit("Expected exactly one original validation block. Refusing to patch.")
+        if args.output_file.resolve() == source_path.resolve():
+            raise SystemExit("Output must be in a shared volume, not the installed package.")
+
+        patched = source.replace(ORIGINAL, REPLACEMENT, 1)
+        compile(patched, str(source_path), "exec")
+        args.output_file.parent.mkdir(parents=True, exist_ok=True)
+        args.output_file.write_text(patched, encoding="utf-8")
+        args.output_file.chmod(0o644)
+        print("Prepared vLLM 0.22.1 chat-completion backport of PR #65547.")
+
+
+    if __name__ == "__main__":
+        main()
