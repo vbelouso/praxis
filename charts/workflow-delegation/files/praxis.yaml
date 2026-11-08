@@ -22,6 +22,8 @@ insecure_options:
 filter_chains:
   - name: workflow
     filters:
+      - filter: access_log
+
       - filter: router
         routes:
           - path_prefix: "/_praxis/delegations/"
@@ -76,6 +78,7 @@ filter_chains:
   {{- if .Values.mas.enabled }}
   - name: mas-ingress
     filters:
+      - filter: access_log
       - filter: router
         routes:
           - path_prefix: "/"
