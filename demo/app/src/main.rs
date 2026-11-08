@@ -152,6 +152,14 @@ struct A2aRequest {
     configuration: Option<A2aConfiguration>,
 }
 
+#[derive(Deserialize)]
+struct JsonRpcRequest {
+    jsonrpc: String,
+    id: Value,
+    method: String,
+    params: Value,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct A2aConfiguration {
@@ -737,11 +745,17 @@ async fn agent_card(State(state): State<AppState>) -> Response {
             },
         ),
     };
+    let mut supported_interfaces =
+        vec![json!({"url": url, "protocolBinding": "HTTP+JSON", "protocolVersion": A2A_VERSION})];
+    if matches!(&state.role, Role::Agent(_)) {
+        supported_interfaces
+            .push(json!({"url": format!("{url}/"), "protocolBinding": "JSONRPC", "protocolVersion": A2A_VERSION}));
+    }
     let card = json!({
         "name": name,
         "description": description,
         "version": "0.1.0",
-        "supportedInterfaces": [{"url": url, "protocolBinding": "HTTP+JSON", "protocolVersion": A2A_VERSION}],
+        "supportedInterfaces": supported_interfaces,
         "capabilities": {"streaming": false, "pushNotifications": false},
         "defaultInputModes": ["text/plain"],
         "defaultOutputModes": ["text/plain", "application/json"],
@@ -1396,7 +1410,17 @@ async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: ax
         Ok(body) => body,
         Err(_) => return ApiError::new(StatusCode::BAD_REQUEST, "invalid request body").into_response(),
     };
-    let request: A2aRequest = match serde_json::from_slice(&body) {
+    let value: Value = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => return ApiError::new(StatusCode::BAD_REQUEST, "invalid A2A request").into_response(),
+    };
+    if value.get("jsonrpc").is_some() {
+        if matches!(&state.role, Role::Agent(_)) {
+            return handle_json_rpc(State(state), headers, value).await;
+        }
+        return ApiError::new(StatusCode::BAD_REQUEST, "JSON-RPC is supported only by A2A agents").into_response();
+    }
+    let request: A2aRequest = match serde_json::from_value(value) {
         Ok(request) => request,
         Err(_) => return ApiError::new(StatusCode::BAD_REQUEST, "invalid A2A request").into_response(),
     };
@@ -1404,6 +1428,86 @@ async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: ax
         Ok(response) => response,
         Err(error) => error.into_response(),
     }
+}
+
+async fn handle_json_rpc(State(state): State<AppState>, headers: HeaderMap, value: Value) -> Response {
+    let request: JsonRpcRequest = match serde_json::from_value(value) {
+        Ok(request) => request,
+        Err(_) => return jsonrpc_error(Value::Null, -32600, "invalid JSON-RPC request", Value::Null),
+    };
+    if request.jsonrpc != "2.0" {
+        return jsonrpc_error(request.id, -32600, "jsonrpc must be 2.0", Value::Null);
+    }
+
+    match request.method.as_str() {
+        "SendMessage" => {
+            let message: A2aRequest = match serde_json::from_value(request.params) {
+                Ok(message) => message,
+                Err(_) => return jsonrpc_error(request.id, -32602, "invalid SendMessage params", Value::Null),
+            };
+            match send_message(State(state), headers, Json(message)).await {
+                Ok(response) => jsonrpc_wrap_response(request.id, response).await,
+                Err(error) => jsonrpc_error(
+                    request.id,
+                    -32000,
+                    error.message,
+                    json!({"status": error.status.as_u16(), "reason": error.reason}),
+                ),
+            }
+        },
+        "GetTask" => {
+            let Some(task_id) = request.params.get("id").and_then(Value::as_str) else {
+                return jsonrpc_error(request.id, -32602, "GetTask params require an id", Value::Null);
+            };
+            match get_task(State(state), Path(task_id.to_owned()), headers).await {
+                Ok(response) => jsonrpc_wrap_response(request.id, response).await,
+                Err(error) => jsonrpc_error(
+                    request.id,
+                    -32000,
+                    error.message,
+                    json!({"status": error.status.as_u16(), "reason": error.reason}),
+                ),
+            }
+        },
+        _ => jsonrpc_error(request.id, -32601, "method not found", Value::Null),
+    }
+}
+
+async fn jsonrpc_wrap_response(id: Value, response: Response) -> Response {
+    let status = response.status();
+    let body = match axum::body::to_bytes(response.into_body(), 1_048_576).await {
+        Ok(body) => body,
+        Err(_) => return jsonrpc_error(id, -32603, "failed to read A2A response", Value::Null),
+    };
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(body) => body,
+        Err(_) => return jsonrpc_error(id, -32603, "A2A response was not valid JSON", Value::Null),
+    };
+    if !status.is_success() {
+        return jsonrpc_error(
+            id,
+            -32000,
+            "A2A request failed",
+            json!({"status": status.as_u16(), "body": body}),
+        );
+    }
+    json_response(
+        StatusCode::OK,
+        "application/json",
+        json!({"jsonrpc": "2.0", "id": id, "result": body}),
+    )
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: &str, data: Value) -> Response {
+    let mut error = json!({"code": code, "message": message});
+    if !data.is_null() {
+        error["data"] = data;
+    }
+    json_response(
+        StatusCode::OK,
+        "application/json",
+        json!({"jsonrpc": "2.0", "id": id, "error": error}),
+    )
 }
 
 fn make_task(task_id: &str, context_id: &str, state: &str, artifacts: Option<Vec<A2aArtifact>>) -> Value {
