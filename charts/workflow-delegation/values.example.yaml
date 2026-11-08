@@ -8,6 +8,10 @@ imagePullSecrets: []
 # dependencies in its Helm acceptance test.
 mas:
   enabled: true
+  # For Console login, set identity.issuerUri to the Console SSO realm.
+  # For stage: https://sso.stage.redhat.com/auth/realms/redhat-external
+  # identity.audience: "" preserves the upstream MAS audience setting.
+  # The automated MAS test uses RHBK and runs only without an issuer override.
   images:
     api: quay.io/redhat-services-prod/mas-tenant/mas-api:<mas-image-tag>
     mongo:

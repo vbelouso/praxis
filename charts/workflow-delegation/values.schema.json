@@ -64,6 +64,10 @@
               "type": "string",
               "enum": ["prod", "dev"]
             },
+            "issuerUri": {
+              "type": "string",
+              "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)*$"
+            },
             "audience": {
               "type": "string"
             },

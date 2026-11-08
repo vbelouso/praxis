@@ -97,22 +97,13 @@ def compare_unauthenticated_errors(direct_url, proxy_url, host):
 def save_test_blueprint(direct_url, token, host):
     blueprint = {
         "name": "Praxis MAS front-door acceptance",
-        "description": "Deterministic no-external-service Helm acceptance workflow.",
+        "description": "Helm acceptance workflow using deployed built-in nodes without external services.",
         "nodes": [
             {
                 "rid": "test_question",
                 "name": "Test question",
                 "type": "user_question_node",
                 "config": {"type": "user_question_node"},
-            },
-            {
-                "rid": "test_mock_agent",
-                "name": "Test mock agent",
-                "type": "mock_agent_node",
-                "config": {
-                    "type": "mock_agent_node",
-                    "echo_message": "Praxis MAS front-door acceptance completed.",
-                },
             },
             {
                 "rid": "test_final_answer",
@@ -123,8 +114,7 @@ def save_test_blueprint(direct_url, token, host):
         ],
         "plan": [
             {"uid": "test_question_step", "node": "test_question"},
-            {"uid": "test_mock_agent_step", "after": "test_question_step", "node": "test_mock_agent"},
-            {"uid": "test_final_answer_step", "after": "test_mock_agent_step", "node": "test_final_answer"},
+            {"uid": "test_final_answer_step", "after": "test_question_step", "node": "test_final_answer"},
         ],
     }
     status, _, raw = call(

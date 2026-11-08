@@ -16,6 +16,8 @@ metadata:
 data:
   mas-frontdoor-test.py: |
     {{- .Files.Get "files/mas-frontdoor-test.py" | nindent 4 }}
+{{/* The fixture obtains an RHBK token; Console credentials remain user-held. */}}
+{{- if empty .Values.mas.identity.issuerUri }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -84,4 +86,5 @@ spec:
         - name: test
           configMap:
             name: {{ include "wd.name" . }}-mas-test
+{{- end }}
 {{- end }}

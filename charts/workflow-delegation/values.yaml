@@ -124,6 +124,10 @@ mas:
         memory: 2Gi
   identity:
     providerMode: prod
+    # API issuer override. Empty uses the RHBK realm for the Helm fixture.
+    issuerUri: ""
+    # With an explicit issuer, empty follows the upstream MAS audience setting.
+    # Without an issuer override, empty uses rhbk.requesterClientId.
     audience: ""
     requireInternalUser: false
     adminUsers:

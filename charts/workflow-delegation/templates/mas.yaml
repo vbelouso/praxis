@@ -306,9 +306,13 @@ spec:
             - name: IDENTITY_PROVIDER_MODE
               value: {{ .Values.mas.identity.providerMode | quote }}
             - name: SSO_ISSUER_URI
-              value: {{ include "wd.issuer" . | quote }}
+              value: {{ default (include "wd.issuer" .) .Values.mas.identity.issuerUri | quote }}
             - name: SSO_AUDIENCE
+              {{- if .Values.mas.identity.issuerUri }}
+              value: {{ .Values.mas.identity.audience | quote }}
+              {{- else }}
               value: {{ default .Values.rhbk.requesterClientId .Values.mas.identity.audience | quote }}
+              {{- end }}
             - name: REQUIRE_INTERNAL_USER
               value: {{ .Values.mas.identity.requireInternalUser | quote }}
             - name: ADMIN_ALLOWED_USERS
