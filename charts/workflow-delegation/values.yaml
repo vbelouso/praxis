@@ -22,6 +22,7 @@ appsDomain: ""
 route:
   praxisHost: ""
   orchestratorHost: ""
+  masHost: ""
 spiffe:
   trustDomain: ""
   audience: praxis-workflow-delegation
@@ -62,6 +63,72 @@ test:
   captureTokens: false
   timeoutSeconds: 600
   backoffLimit: 2
+
+# Self-contained MAS API and Temporal execution fixture used by the front-door
+# acceptance test. Set enabled=false to install only the delegation demo.
+mas:
+  enabled: true
+  imagePullPolicy: Always
+  images:
+    api: quay.io/redhat-services-prod/mas-tenant/mas-api:latest
+    mongo:
+      registry: quay.io/mongodb
+      repository: mongodb-community-server
+      tag: 8.0-ubi8-slim
+    redis: redis:7-alpine
+    temporal: temporalio/temporal:latest
+  api:
+    gunicornWorkers: "2"
+    gunicornThreads: "2"
+    timeoutSeconds: 900
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 2Gi
+  worker:
+    threads: "2"
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 2Gi
+  mongo:
+    database: unifaidb
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+  redis:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+  temporal:
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 2Gi
+  identity:
+    providerMode: prod
+    audience: ""
+    requireInternalUser: false
+    adminUsers:
+      - acme-agent
+  routeTimeoutSeconds: 900
 
 # Install only Operators that the cluster does not already provide.
 operators:

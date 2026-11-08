@@ -12,6 +12,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- define "wd.orchestratorHost" -}}
 {{- default (printf "%s-orchestrator-%s.%s" (include "wd.name" .) .Release.Namespace .Values.appsDomain) .Values.route.orchestratorHost -}}
 {{- end -}}
+{{- define "wd.masHost" -}}
+{{- default (printf "%s-mas-%s.%s" (include "wd.name" .) .Release.Namespace .Values.appsDomain) .Values.route.masHost -}}
+{{- end -}}
 {{- define "wd.issuer" -}}
 {{- printf "%s/realms/%s" .Values.rhbk.baseUrl .Values.rhbk.realm -}}
 {{- end -}}

@@ -82,6 +82,10 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if and (eq $role "praxis") $root.Values.mas.enabled }}
+            - name: mas
+              containerPort: 8081
+            {{- end }}
           {{- if eq $role "orchestrator" }}
           envFrom:
             - configMapRef:
@@ -158,6 +162,11 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    {{- if and (eq $role "praxis") $root.Values.mas.enabled }}
+    - name: mas
+      port: 8081
+      targetPort: mas
+    {{- end }}
 {{- if or (eq $role "praxis") (eq $role "orchestrator") }}
 ---
 apiVersion: route.openshift.io/v1
@@ -178,6 +187,27 @@ spec:
     insecureEdgeTerminationPolicy: Redirect
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if and $root.Values.application.enabled $root.Values.mas.enabled }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "wd.name" $root }}-mas
+  labels:
+    {{- include "wd.labels" $root | nindent 4 }}
+  annotations:
+    haproxy.router.openshift.io/timeout: {{ printf "%ss" (toString $root.Values.mas.routeTimeoutSeconds) | quote }}
+spec:
+  host: {{ include "wd.masHost" $root | quote }}
+  to:
+    kind: Service
+    name: {{ include "wd.name" $root }}-praxis
+  port:
+    targetPort: mas
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
 {{- end }}
 
 {{- end }}

@@ -4,6 +4,17 @@ images:
   app: quay.io/acme/workflow-delegation-a2a:<app-commit-sha>
 imagePullSecrets: []
 
+# This chart includes the real MAS API, worker, and local execution
+# dependencies in its Helm acceptance test.
+mas:
+  enabled: true
+  images:
+    api: quay.io/redhat-services-prod/mas-tenant/mas-api:<mas-image-tag>
+    mongo:
+      registry: quay.io/mongodb
+      repository: mongodb-community-server
+      tag: 8.0-ubi8-slim
+
 # Discover existing services, install missing dependencies, and wait in one run.
 discovery:
   enabled: true

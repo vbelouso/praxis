@@ -6,6 +6,12 @@ listeners:
     address: "0.0.0.0:8080"
     filter_chains:
       - workflow
+  {{- if .Values.mas.enabled }}
+  - name: mas-ingress
+    address: "0.0.0.0:8081"
+    filter_chains:
+      - mas-ingress
+  {{- end }}
 
 insecure_options:
   allow_private_endpoints: true
@@ -67,3 +73,18 @@ filter_chains:
           - name: agent-b
             endpoints:
               - "{{ include "wd.name" . }}-agent-b.{{ .Release.Namespace }}.svc:8080"
+  {{- if .Values.mas.enabled }}
+  - name: mas-ingress
+    filters:
+      - filter: router
+        routes:
+          - path_prefix: "/"
+            cluster: mas-api
+
+      - filter: load_balancer
+        clusters:
+          - name: mas-api
+            endpoints:
+              - "{{ include "wd.name" . }}-mas-api.{{ .Release.Namespace }}.svc:8081"
+            read_timeout_ms: 30000
+  {{- end }}

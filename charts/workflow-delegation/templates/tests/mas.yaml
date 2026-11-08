@@ -1,0 +1,87 @@
+{{- if and .Values.application.enabled .Values.mas.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "wd.name" . }}-mas-test
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "wd.name" . }}-mas-test
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+data:
+  mas-frontdoor-test.py: |
+    {{- .Files.Get "files/mas-frontdoor-test.py" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "wd.name" . }}-mas
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.test.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.test.timeoutSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-test
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "wd.name" . }}-mas-test
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mas-front-door
+          image: {{ .Values.images.bootstrap | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: [python3, /test/mas-frontdoor-test.py]
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: MAS_DIRECT_URL
+              value: {{ printf "http://%s-mas-api.%s.svc:8081" (include "wd.name" .) .Release.Namespace | quote }}
+            - name: MAS_PROXY_URL
+              value: {{ printf "https://%s" (include "wd.masHost" .) | quote }}
+            - name: MAS_PUBLIC_HOST
+              value: {{ include "wd.masHost" . | quote }}
+            - name: MAS_SSO_ISSUER
+              value: {{ include "wd.issuer" . | quote }}
+            - name: MAS_CALLER_CLIENT_ID
+              value: {{ .Values.caller.clientId | quote }}
+            - name: MAS_CALLER_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.caller.existingSecret | quote }}
+                  key: {{ .Values.caller.usernameKey | quote }}
+            - name: MAS_CALLER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.caller.existingSecret | quote }}
+                  key: {{ .Values.caller.passwordKey | quote }}
+          volumeMounts:
+            - name: test
+              mountPath: /test
+              readOnly: true
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+      volumes:
+        - name: test
+          configMap:
+            name: {{ include "wd.name" . }}-mas-test
+{{- end }}

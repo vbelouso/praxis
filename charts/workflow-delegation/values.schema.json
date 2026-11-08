@@ -7,6 +7,80 @@
       "minimum": 5,
       "maximum": 300
     },
+    "mas": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "imagePullPolicy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"]
+        },
+        "routeTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600
+        },
+        "images": {
+          "type": "object",
+          "properties": {
+            "api": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mongo": {
+              "type": "object",
+              "properties": {
+                "registry": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["registry", "repository", "tag"]
+            },
+            "redis": {
+              "type": "string",
+              "minLength": 1
+            },
+            "temporal": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "providerMode": {
+              "type": "string",
+              "enum": ["prod", "dev"]
+            },
+            "audience": {
+              "type": "string"
+            },
+            "requireInternalUser": {
+              "type": "boolean"
+            },
+            "adminUsers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
     "rhbk": {
       "type": "object",
       "properties": {

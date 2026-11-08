@@ -1,0 +1,449 @@
+{{- if and .Values.application.enabled .Values.mas.enabled }}
+{{- $name := include "wd.name" . -}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-mongodb
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-redis
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-temporal
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-api
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-worker
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-mongodb
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: mongodb
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-mongodb
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-mongodb
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-mongodb
+    spec:
+      serviceAccountName: {{ $name }}-mas-mongodb
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mongodb
+          image: {{ printf "%s/%s:%s" .Values.mas.images.mongo.registry .Values.mas.images.mongo.repository .Values.mas.images.mongo.tag | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          ports:
+            - name: mongodb
+              containerPort: 27017
+          startupProbe:
+            exec:
+              command: [mongosh, --eval, "db.runCommand('ping').ok", --quiet]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: [mongosh, --eval, "db.runCommand('ping').ok", --quiet]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [mongosh, --eval, "db.runCommand('ping').ok", --quiet]
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.mas.mongo.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-redis
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-redis
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-redis
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-redis
+    spec:
+      serviceAccountName: {{ $name }}-mas-redis
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: redis
+          image: {{ .Values.mas.images.redis | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          args: [redis-server, --save, "", --appendonly, "no"]
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: [redis-cli, ping]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: [redis-cli, ping]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.mas.redis.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-temporal
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-temporal
+  ports:
+    - name: grpc
+      port: 7233
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-temporal
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-temporal
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-temporal
+    spec:
+      serviceAccountName: {{ $name }}-mas-temporal
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: temporal
+          image: {{ .Values.mas.images.temporal | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          args: [server, start-dev, --ip, "0.0.0.0", --ui-port, "8233"]
+          ports:
+            - name: grpc
+              containerPort: 7233
+          startupProbe:
+            exec:
+              command: [temporal, operator, cluster, health, --address, "127.0.0.1:7233"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: [temporal, operator, cluster, health, --address, "127.0.0.1:7233"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [temporal, operator, cluster, health, --address, "127.0.0.1:7233"]
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.mas.temporal.resources | nindent 12 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-api
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-api
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-api
+    spec:
+      serviceAccountName: {{ $name }}-mas-api
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mas-api
+          image: {{ .Values.mas.images.api | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8081
+          env:
+            - name: ROLE
+              value: serve
+            - name: PORT
+              value: "8081"
+            - name: GUNICORN_WORKERS
+              value: {{ .Values.mas.api.gunicornWorkers | quote }}
+            - name: GUNICORN_THREADS
+              value: {{ .Values.mas.api.gunicornThreads | quote }}
+            - name: GUNICORN_TIMEOUT
+              value: {{ .Values.mas.api.timeoutSeconds | toString | quote }}
+            - name: MONGODB_URI
+              value: {{ printf "mongodb://%s-mas-mongodb.%s.svc:27017/" $name .Release.Namespace | quote }}
+            - name: MONGODB_IP
+              value: {{ printf "%s-mas-mongodb" $name | quote }}
+            - name: MONGODB_PORT
+              value: "27017"
+            - name: MONGODB_TLS
+              value: "false"
+            - name: MONGO_DB
+              value: {{ .Values.mas.mongo.database | quote }}
+            - name: REDIS_IP
+              value: {{ printf "%s-mas-redis" $name | quote }}
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_PASSWORD
+              value: ""
+            - name: TEMPORAL_IP
+              value: {{ printf "%s-mas-temporal" $name | quote }}
+            - name: TEMPORAL_PORT
+              value: "7233"
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: IDENTITY_PROVIDER_MODE
+              value: {{ .Values.mas.identity.providerMode | quote }}
+            - name: SSO_ISSUER_URI
+              value: {{ include "wd.issuer" . | quote }}
+            - name: SSO_AUDIENCE
+              value: {{ default .Values.rhbk.requesterClientId .Values.mas.identity.audience | quote }}
+            - name: REQUIRE_INTERNAL_USER
+              value: {{ .Values.mas.identity.requireInternalUser | quote }}
+            - name: ADMIN_ALLOWED_USERS
+              value: {{ toJson .Values.mas.identity.adminUsers | quote }}
+            - name: LANGFUSE_ENABLED
+              value: "false"
+            - name: OTEL_TRACING_ENABLED
+              value: "false"
+          startupProbe:
+            httpGet:
+              path: /api/health/
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /api/health/
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health/
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.mas.api.resources | nindent 12 }}
+          volumeMounts:
+            - name: shared-storage
+              mountPath: /app/shared
+      volumes:
+        - name: shared-storage
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-api
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-api
+  ports:
+    - name: http
+      port: 8081
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-worker
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-worker
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-worker
+    spec:
+      serviceAccountName: {{ $name }}-mas-worker
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mas-worker
+          image: {{ .Values.mas.images.api | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          env:
+            - name: ROLE
+              value: temporal-worker
+            - name: WORKER_THREADS
+              value: {{ .Values.mas.worker.threads | quote }}
+            - name: MONGODB_URI
+              value: {{ printf "mongodb://%s-mas-mongodb.%s.svc:27017/" $name .Release.Namespace | quote }}
+            - name: MONGODB_IP
+              value: {{ printf "%s-mas-mongodb" $name | quote }}
+            - name: MONGODB_PORT
+              value: "27017"
+            - name: MONGODB_TLS
+              value: "false"
+            - name: MONGO_DB
+              value: {{ .Values.mas.mongo.database | quote }}
+            - name: REDIS_IP
+              value: {{ printf "%s-mas-redis" $name | quote }}
+            - name: REDIS_PORT
+              value: "6379"
+            - name: REDIS_PASSWORD
+              value: ""
+            - name: TEMPORAL_IP
+              value: {{ printf "%s-mas-temporal" $name | quote }}
+            - name: TEMPORAL_PORT
+              value: "7233"
+            - name: TEMPORAL_NAMESPACE
+              value: default
+            - name: IDENTITY_PROVIDER_MODE
+              value: {{ .Values.mas.identity.providerMode | quote }}
+            - name: SSO_ISSUER_URI
+              value: {{ include "wd.issuer" . | quote }}
+            - name: REQUIRE_INTERNAL_USER
+              value: {{ .Values.mas.identity.requireInternalUser | quote }}
+            - name: ADMIN_ALLOWED_USERS
+              value: {{ toJson .Values.mas.identity.adminUsers | quote }}
+            - name: LANGFUSE_ENABLED
+              value: "false"
+            - name: OTEL_TRACING_ENABLED
+              value: "false"
+          readinessProbe:
+            exec:
+              command: [pgrep, -f, temporal-worker]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [pgrep, -f, temporal-worker]
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.mas.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: shared-storage
+              mountPath: /app/shared
+      volumes:
+        - name: shared-storage
+          emptyDir: {}
+{{- end }}
