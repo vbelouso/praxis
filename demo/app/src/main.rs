@@ -1027,7 +1027,7 @@ async fn run_mas_acceptance_session(
             .json(&json!({
                 "sessionId": session_id,
             "inputs": {
-                "question": "Ask Agent A and Agent B to independently report that they can execute one workflow step through Praxis, then summarize both results."
+                "user_prompt": "Ask Agent A and Agent B to independently report that they can execute one workflow step through Praxis, then summarize both results."
             },
                 "scope": "public"
             }))
@@ -1126,12 +1126,12 @@ async fn run_mas_acceptance_session(
         let observability = state.get("turn_observability").and_then(Value::as_object);
         let delegation_count = observability
             .and_then(|value| value.get("delegation_dispatches"))
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
+            .map(json_collection_len)
+            .unwrap_or_default();
         let agent_response_count = observability
             .and_then(|value| value.get("sub_agent_responses"))
-            .and_then(Value::as_array)
-            .map_or(0, Vec::len);
+            .map(json_collection_len)
+            .unwrap_or_default();
         if delegation_count < 2 || agent_response_count < 2 {
             return Err(format!(
                 "MAS workflow completed without responses from both Agents (dispatches={delegation_count}, responses={agent_response_count})"
@@ -1166,6 +1166,14 @@ async fn run_mas_acceptance_session(
         eprintln!("ACME_MAS_SESSION_CLEANUP_SKIPPED error={cleanup_error}");
     }
     Ok((session_id, workflow_id, state))
+}
+
+fn json_collection_len(value: &Value) -> usize {
+    value
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| value.as_object().map(serde_json::Map::len))
+        .unwrap_or_default()
 }
 
 async fn cleanup_mas_session(
