@@ -11,10 +11,10 @@ setup:
 application:
   enabled: true
 
-# Optional Rust demonstration Orchestrator. The Orchestrator used by the MAS
-# workflow runs in the MAS Pod and does not depend on this demo workload.
+# Optional Rust demonstration Orchestrator and its Rust-specific acceptance
+# run. The ACME simulation and Agent A/B are independent of this workload.
 demo:
-  orchestrator:
+  rustOrchestrator:
     enabled: false
 
 # Supply immutable image tags or digests for your registry.

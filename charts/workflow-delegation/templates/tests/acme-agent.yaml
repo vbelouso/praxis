@@ -1,5 +1,5 @@
 {{- include "wd.discover" . -}}
-{{- if and .Values.application.enabled .Values.demo.orchestrator.enabled }}
+{{- if and .Values.application.enabled .Values.demo.rustOrchestrator.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:

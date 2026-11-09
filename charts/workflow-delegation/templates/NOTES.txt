@@ -8,7 +8,7 @@ The setup hook waited for dependencies before application installation.
 Provisioned infrastructure and generated Secrets remain after helm uninstall.
 {{- end }}
 {{- if .Values.application.enabled }}
-{{- if .Values.demo.orchestrator.enabled }}
+{{- if .Values.demo.rustOrchestrator.enabled }}
 Run the Rust demonstration Orchestrator acceptance test:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --logs --timeout 15m
 
@@ -16,7 +16,8 @@ Inspect the acceptance Job:
   oc logs job/{{ include "wd.name" . }}-acme-agent --namespace {{ .Release.Namespace }}
 {{- else }}
 The Rust demonstration Orchestrator and its acceptance test are disabled.
-Enable demo.orchestrator.enabled to deploy them.
+The ACME simulation code and Agent A/B remain available.
+Enable demo.rustOrchestrator.enabled to deploy the Rust Orchestrator and run its test.
 {{- end }}
 
 {{- if and .Values.mas.enabled .Values.mas.identity.issuerUri }}

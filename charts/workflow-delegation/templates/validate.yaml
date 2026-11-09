@@ -26,8 +26,8 @@
 {{- if and (empty .Values.appsDomain) (empty .Values.route.praxisHost) -}}
 {{- fail "set appsDomain or route.praxisHost" -}}
 {{- end -}}
-{{- if and .Values.demo.orchestrator.enabled (empty .Values.appsDomain) (empty .Values.route.orchestratorHost) -}}
-{{- fail "set appsDomain or route.orchestratorHost when demo.orchestrator.enabled is true" -}}
+{{- if and .Values.demo.rustOrchestrator.enabled (empty .Values.appsDomain) (empty .Values.route.orchestratorHost) -}}
+{{- fail "set appsDomain or route.orchestratorHost when demo.rustOrchestrator.enabled is true" -}}
 {{- end -}}
 {{- if and .Values.mas.enabled (empty .Values.appsDomain) (empty .Values.route.masHost) -}}
 {{- fail "set appsDomain or route.masHost when the MAS front door is enabled" -}}

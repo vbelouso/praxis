@@ -1,9 +1,8 @@
 {{- include "wd.discover" . -}}
 {{- if .Values.application.enabled }}
 {{- $root := . -}}
-{{- $roles := list "praxis" "agent-a" "agent-b" -}}
-{{- if .Values.demo.orchestrator.enabled -}}
-{{- $roles = append $roles "acme-agent" -}}
+{{- $roles := list "praxis" "agent-a" "agent-b" "acme-agent" -}}
+{{- if .Values.demo.rustOrchestrator.enabled -}}
 {{- $roles = append $roles "orchestrator" -}}
 {{- end -}}
 {{- range $role := $roles }}

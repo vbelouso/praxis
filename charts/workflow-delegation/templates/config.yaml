@@ -9,7 +9,7 @@ metadata:
 data:
   praxis.yaml: |
     {{- tpl (.Files.Get "files/praxis.yaml") . | nindent 4 }}
-{{- if .Values.demo.orchestrator.enabled }}
+{{- if .Values.demo.rustOrchestrator.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap

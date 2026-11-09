@@ -6,7 +6,7 @@ imagePullSecrets: []
 
 # Enable only to deploy the separate Rust demonstration Orchestrator.
 demo:
-  orchestrator:
+  rustOrchestrator:
     enabled: false
 
 # This chart includes the real MAS API, worker, and local execution

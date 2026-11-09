@@ -165,7 +165,7 @@
     "demo": {
       "type": "object",
       "properties": {
-        "orchestrator": {
+        "rustOrchestrator": {
           "type": "object",
           "properties": {
             "enabled": {
