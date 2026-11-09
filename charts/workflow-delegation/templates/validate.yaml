@@ -32,6 +32,9 @@
 {{- if and .Values.mas.enabled (empty .Values.appsDomain) (empty .Values.route.masHost) -}}
 {{- fail "set appsDomain or route.masHost when the MAS front door is enabled" -}}
 {{- end -}}
+{{- if and .Values.mas.enabled .Values.mas.test.enabled (empty .Values.mas.test.blueprintId) -}}
+{{- fail "mas.test.blueprintId must identify an existing MAS workflow that invokes Agent A and Agent B" -}}
+{{- end -}}
 {{- if .Values.rhbk.bootstrap.enabled -}}
 {{- $_ := required "rhbk.bootstrap.adminSecret is required" .Values.rhbk.bootstrap.adminSecret -}}
 {{- if not (hasPrefix "https://" .Values.rhbk.bundleEndpoint) -}}

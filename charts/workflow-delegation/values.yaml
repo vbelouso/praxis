@@ -144,7 +144,7 @@ mas:
   test:
     # Enable the autonomous ACME-to-MAS session acceptance test with helm test.
     enabled: false
-    # Optional existing bounded blueprint. Empty creates and removes a temporary one.
+    # Existing MAS workflow that invokes Agent A and Agent B; required when enabled.
     blueprintId: ""
     # JWT-SVID audience for the issuer that MAS trusts; defaults to its issuer URI.
     clientAssertionAudience: ""

@@ -916,7 +916,7 @@ async fn run_mas_acme_agent() -> Result<(), String> {
     let assertion_audience = required_https_url("MAS_CLIENT_ASSERTION_AUDIENCE")?;
     let expected_spiffe_id = required_env("MAS_EXPECTED_SPIFFE_ID")?;
     let mas_url = required_https_url("MAS_PUBLIC_URL")?.trim_end_matches('/').to_owned();
-    let configured_blueprint_id = env::var("MAS_BLUEPRINT_ID").unwrap_or_default();
+    let blueprint_id = required_env("MAS_BLUEPRINT_ID")?;
     let workflow_timeout_seconds = required_positive_seconds("MAS_WORKFLOW_TIMEOUT_SECONDS")?;
     let client = Client::builder()
         .https_only(true)
@@ -937,27 +937,8 @@ async fn run_mas_acme_agent() -> Result<(), String> {
     .await?;
     let mut token_expires_at = tokio::time::Instant::now() + Duration::from_secs(token_lifetime_seconds);
 
-    let owns_blueprint = configured_blueprint_id.is_empty();
-    let blueprint_id = if owns_blueprint {
-        let id = create_mas_acceptance_blueprint(
-            &client,
-            &workload_api,
-            &mas_url,
-            &issuer,
-            &assertion_audience,
-            &expected_spiffe_id,
-            &mut access_token,
-            &mut token_expires_at,
-        )
-        .await?;
-        println!("ACME_MAS_BLUEPRINT_CREATED blueprint_id={id}");
-        id
-    } else {
-        configured_blueprint_id
-    };
-
     println!("ACME_MAS_SUBMISSION_STARTED spiffe_id={expected_spiffe_id}");
-    let session_result = run_mas_acceptance_session(
+    let (session_id, workflow_id, state) = run_mas_acceptance_session(
         &client,
         &workload_api,
         &mas_url,
@@ -969,34 +950,7 @@ async fn run_mas_acme_agent() -> Result<(), String> {
         &mut access_token,
         &mut token_expires_at,
     )
-    .await;
-
-    let blueprint_cleanup_result = if owns_blueprint {
-        remove_mas_acceptance_blueprint(
-            &client,
-            &workload_api,
-            &mas_url,
-            &issuer,
-            &assertion_audience,
-            &expected_spiffe_id,
-            &blueprint_id,
-            &mut access_token,
-            &mut token_expires_at,
-        )
-        .await
-    } else {
-        Ok(())
-    };
-    let (session_id, workflow_id, state) = match session_result {
-        Ok(result) => result,
-        Err(session_error) => {
-            if let Err(cleanup_error) = blueprint_cleanup_result {
-                eprintln!("ACME_MAS_BLUEPRINT_CLEANUP_FAILED error={cleanup_error}");
-            }
-            return Err(session_error);
-        },
-    };
-    blueprint_cleanup_result?;
+    .await?;
     println!("ACME_MAS_WORKFLOW_COMPLETED workflow_id={workflow_id}");
     trace(
         "acme-agent",
@@ -1010,76 +964,6 @@ async fn run_mas_acme_agent() -> Result<(), String> {
         }),
     );
     Ok(())
-}
-
-async fn create_mas_acceptance_blueprint(
-    client: &Client,
-    workload_api: &WorkloadApiClient,
-    mas_url: &str,
-    issuer: &str,
-    assertion_audience: &str,
-    expected_spiffe_id: &str,
-    access_token: &mut Zeroizing<String>,
-    token_expires_at: &mut tokio::time::Instant,
-) -> Result<String, String> {
-    refresh_mas_workload_token_if_needed(
-        client,
-        workload_api,
-        issuer,
-        assertion_audience,
-        expected_spiffe_id,
-        access_token,
-        token_expires_at,
-    )
-    .await?;
-    let blueprint = json!({
-        "name": "Praxis ACME autonomous acceptance",
-        "description": "Bounded MAS workflow using built-in question and final-answer nodes.",
-        "nodes": [
-            {
-                "rid": "acme_question",
-                "name": "ACME question",
-                "type": "user_question_node",
-                "config": {"type": "user_question_node"}
-            },
-            {
-                "rid": "acme_final_answer",
-                "name": "ACME final answer",
-                "type": "final_answer_node",
-                "config": {"type": "final_answer_node"}
-            }
-        ],
-        "plan": [
-            {"uid": "acme_question_step", "node": "acme_question"},
-            {
-                "uid": "acme_final_answer_step",
-                "after": "acme_question_step",
-                "node": "acme_final_answer"
-            }
-        ]
-    });
-    let blueprint_raw =
-        serde_json::to_string(&blueprint).map_err(|_| "MAS blueprint serialization failed".to_owned())?;
-    let response = client
-        .post(format!("{mas_url}/api/blueprints/blueprint.save"))
-        .bearer_auth(access_token.as_str())
-        .json(&json!({"blueprintRaw": blueprint_raw}))
-        .send()
-        .await
-        .map_err(|_| "MAS blueprint creation request failed".to_owned())?;
-    if response.status() != StatusCode::CREATED {
-        return Err(format!("MAS blueprint creation returned HTTP {}", response.status()));
-    }
-    let saved: Value = response
-        .json()
-        .await
-        .map_err(|_| "MAS blueprint creation response was malformed".to_owned())?;
-    saved
-        .get("blueprint_id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "MAS blueprint creation response did not contain an ID".to_owned())
 }
 
 async fn run_mas_acceptance_session(
@@ -1142,7 +1026,9 @@ async fn run_mas_acceptance_session(
             .bearer_auth(access_token.as_str())
             .json(&json!({
                 "sessionId": session_id,
-                "inputs": {"question": "Run the ACME autonomous acceptance workflow."},
+            "inputs": {
+                "question": "Ask Agent A and Agent B to independently report that they can execute one workflow step through Praxis, then summarize both results."
+            },
                 "scope": "public"
             }))
             .send()
@@ -1237,6 +1123,20 @@ async fn run_mas_acceptance_session(
         if !state.is_object() {
             return Err("MAS session state response was not an object".to_owned());
         }
+        let observability = state.get("turn_observability").and_then(Value::as_object);
+        let delegation_count = observability
+            .and_then(|value| value.get("delegation_dispatches"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let agent_response_count = observability
+            .and_then(|value| value.get("sub_agent_responses"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        if delegation_count < 2 || agent_response_count < 2 {
+            return Err(format!(
+                "MAS workflow completed without responses from both Agents (dispatches={delegation_count}, responses={agent_response_count})"
+            ));
+        }
         Ok((workflow_id.to_owned(), state))
     }
     .await;
@@ -1262,7 +1162,9 @@ async fn run_mas_acceptance_session(
             return Err(execution_error);
         },
     };
-    cleanup_result?;
+    if let Err(cleanup_error) = cleanup_result {
+        eprintln!("ACME_MAS_SESSION_CLEANUP_SKIPPED error={cleanup_error}");
+    }
     Ok((session_id, workflow_id, state))
 }
 
@@ -1296,40 +1198,6 @@ async fn cleanup_mas_session(
         .map_err(|_| "MAS session cleanup request failed".to_owned())?;
     if !response.status().is_success() {
         return Err(format!("MAS session cleanup returned HTTP {}", response.status()));
-    }
-    Ok(())
-}
-
-async fn remove_mas_acceptance_blueprint(
-    client: &Client,
-    workload_api: &WorkloadApiClient,
-    mas_url: &str,
-    issuer: &str,
-    assertion_audience: &str,
-    expected_spiffe_id: &str,
-    blueprint_id: &str,
-    access_token: &mut Zeroizing<String>,
-    token_expires_at: &mut tokio::time::Instant,
-) -> Result<(), String> {
-    refresh_mas_workload_token_if_needed(
-        client,
-        workload_api,
-        issuer,
-        assertion_audience,
-        expected_spiffe_id,
-        access_token,
-        token_expires_at,
-    )
-    .await?;
-    let response = client
-        .delete(format!("{mas_url}/api/blueprints/remove.blueprint"))
-        .query(&[("blueprintId", blueprint_id)])
-        .bearer_auth(access_token.as_str())
-        .send()
-        .await
-        .map_err(|_| "MAS blueprint cleanup request failed".to_owned())?;
-    if !response.status().is_success() {
-        return Err(format!("MAS blueprint cleanup returned HTTP {}", response.status()));
     }
     Ok(())
 }

@@ -17,7 +17,7 @@ mas:
   # For stage: https://sso.stage.redhat.com/auth/realms/redhat-external
   # identity.audience: "" preserves the upstream MAS audience setting.
   # Enable the ACME-to-MAS session acceptance test with `helm test`.
-  # Leave blueprintId empty to create and remove a temporary bounded workflow.
+  # Set blueprintId to an existing MAS workflow that invokes Agent A and Agent B.
   test:
     enabled: false
     blueprintId: ""

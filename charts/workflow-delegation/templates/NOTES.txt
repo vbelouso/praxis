@@ -17,10 +17,10 @@ Inspect the acceptance Job:
 {{- else }}
 The Rust demonstration Orchestrator and its acceptance test are disabled.
 The ACME simulation code and Agent A/B remain available.
-Set mas.test.enabled=true, then run the ACME acceptance test:
+Set mas.test.enabled=true and set mas.test.blueprintId to an existing MAS workflow that invokes both Agents. Then run the ACME acceptance test:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --filter name=workflow-acme-agent --logs --timeout 15m
-With an empty mas.test.blueprintId, the ACME workload creates and removes a temporary bounded workflow through Praxis.
-The test submits an ACME request through the Praxis MAS front door and waits for MAS workflow completion.
+The ACME workload uses its SPIFFE identity to create a session, submit the request through the Praxis MAS front door, wait for MAS workflow completion, and retrieve the results.
+The test checks that MAS recorded responses from both Agents. It keeps the completed session when MAS denies the caller permission to delete it.
 The Console path through this route has already been validated; use the retained evidence unless a relevant change requires a regression check.
 {{- end }}
 
@@ -28,6 +28,7 @@ The Console path through this route has already been validated; use the retained
 MAS API uses external SSO: {{ .Values.mas.identity.issuerUri }}
 Use this issuer for the Console use case.
 For autonomous ACME validation, set `mas.identity.issuerUri` to an empty string and enable `rhbk.bootstrap.enabled` and `mas.test.enabled`.
+Set `mas.test.blueprintId` to an existing MAS workflow that invokes both Agents.
 This selects the chart-managed internal RHBK issuer and creates or verifies the `acme-agent-workload` client for:
   spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ include "wd.name" . }}-acme-agent
 The JWT-SVID audience defaults to the internal RHBK issuer. Set `mas.test.clientAssertionAudience` only when the realm uses a different accepted audience.
