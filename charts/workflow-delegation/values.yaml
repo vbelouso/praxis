@@ -11,6 +11,12 @@ setup:
 application:
   enabled: true
 
+# Optional Rust demonstration Orchestrator. The Orchestrator used by the MAS
+# workflow runs in the MAS Pod and does not depend on this demo workload.
+demo:
+  orchestrator:
+    enabled: false
+
 # Supply immutable image tags or digests for your registry.
 images:
   praxis: ""

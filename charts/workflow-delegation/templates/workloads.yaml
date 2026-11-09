@@ -1,7 +1,11 @@
 {{- include "wd.discover" . -}}
 {{- if .Values.application.enabled }}
 {{- $root := . -}}
-{{- range $role := list "praxis" "orchestrator" "agent-a" "agent-b" "acme-agent" }}
+{{- $roles := list "praxis" "agent-a" "agent-b" "acme-agent" -}}
+{{- if .Values.demo.orchestrator.enabled -}}
+{{- $roles = append $roles "orchestrator" -}}
+{{- end -}}
+{{- range $role := $roles }}
 ---
 apiVersion: v1
 kind: ServiceAccount

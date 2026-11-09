@@ -9,6 +9,7 @@ metadata:
 data:
   praxis.yaml: |
     {{- tpl (.Files.Get "files/praxis.yaml") . | nindent 4 }}
+{{- if .Values.demo.orchestrator.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -39,5 +40,6 @@ data:
   POC_WORKFLOW_ID_PREFIX: {{ .Release.Name | quote }}
   WAIT_FOR_SUBJECT_EXPIRY: "true"
   E2E_CAPTURE_TOKENS: {{ .Values.test.captureTokens | quote }}
+{{- end }}
 
 {{- end }}

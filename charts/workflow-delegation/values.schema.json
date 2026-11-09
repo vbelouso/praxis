@@ -162,6 +162,19 @@
         }
       }
     },
+    "demo": {
+      "type": "object",
+      "properties": {
+        "orchestrator": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
     "prerequisites": {
       "type": "object",
       "properties": {

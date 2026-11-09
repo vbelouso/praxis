@@ -4,6 +4,11 @@ images:
   app: quay.io/acme/workflow-delegation-a2a:<app-commit-sha>
 imagePullSecrets: []
 
+# Enable only to deploy the separate Rust demonstration Orchestrator.
+demo:
+  orchestrator:
+    enabled: false
+
 # This chart includes the real MAS API, worker, and local execution
 # dependencies in its Helm acceptance test.
 mas:

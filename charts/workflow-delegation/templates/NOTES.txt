@@ -8,11 +8,16 @@ The setup hook waited for dependencies before application installation.
 Provisioned infrastructure and generated Secrets remain after helm uninstall.
 {{- end }}
 {{- if .Values.application.enabled }}
-Run the live workflow acceptance test:
+{{- if .Values.demo.orchestrator.enabled }}
+Run the Rust demonstration Orchestrator acceptance test:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --logs --timeout 15m
 
 Inspect the acceptance Job:
   oc logs job/{{ include "wd.name" . }}-acme-agent --namespace {{ .Release.Namespace }}
+{{- else }}
+The Rust demonstration Orchestrator and its acceptance test are disabled.
+Enable demo.orchestrator.enabled to deploy them.
+{{- end }}
 
 {{- if and .Values.mas.enabled .Values.mas.identity.issuerUri }}
 MAS API uses external SSO: {{ .Values.mas.identity.issuerUri }}
