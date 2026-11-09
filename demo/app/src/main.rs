@@ -1132,9 +1132,10 @@ async fn run_mas_acceptance_session(
             .and_then(|value| value.get("sub_agent_responses"))
             .map(json_collection_len)
             .unwrap_or_default();
-        if delegation_count < 2 || agent_response_count < 2 {
+        let agent_failure_recorded = mas_state_contains_agent_failure(&state);
+        if delegation_count < 2 || agent_response_count < 2 || agent_failure_recorded {
             return Err(format!(
-                "MAS workflow completed without responses from both Agents (dispatches={delegation_count}, responses={agent_response_count})"
+                "MAS workflow did not produce successful responses from both Agents (dispatches={delegation_count}, responses={agent_response_count}, failure_recorded={agent_failure_recorded})"
             ));
         }
         Ok((workflow_id.to_owned(), state))
@@ -1174,6 +1175,34 @@ fn json_collection_len(value: &Value) -> usize {
         .map(Vec::len)
         .or_else(|| value.as_object().map(serde_json::Map::len))
         .unwrap_or_default()
+}
+
+fn mas_state_contains_agent_failure(value: &Value) -> bool {
+    match value {
+        Value::String(message) => {
+            let message = message.to_ascii_lowercase();
+            ["http error ", "unauthorized", "failed to delegate", "a2a.task_error"]
+                .iter()
+                .any(|marker| message.contains(marker))
+        },
+        Value::Array(values) => values.iter().any(mas_state_contains_agent_failure),
+        Value::Object(object) => object.iter().any(|(key, value)| {
+            let key = key.to_ascii_lowercase();
+            let failed_status = matches!(key.as_str(), "status" | "state")
+                && value.as_str().is_some_and(|status| {
+                    matches!(
+                        status.to_ascii_lowercase().as_str(),
+                        "failed" | "error" | "rejected" | "unauthorized" | "cancelled"
+                    )
+                });
+            let error_field = matches!(key.as_str(), "error" | "failure")
+                && !value.is_null()
+                && value != &Value::Bool(false)
+                && value.as_str() != Some("");
+            failed_status || error_field || mas_state_contains_agent_failure(value)
+        }),
+        _ => false,
+    }
 }
 
 async fn cleanup_mas_session(
@@ -2219,6 +2248,31 @@ fn json_response(status: StatusCode, content_type: &str, body: Value) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mas_agent_response_check_rejects_failed_dispatches() {
+        let failed_state = json!({
+            "turn_observability": {
+                "sub_agent_responses": {
+                    "agent_a": {
+                        "status": "failed",
+                        "error": "Failed to delegate task due to HTTP 401 Unauthorized error."
+                    }
+                }
+            }
+        });
+        assert!(mas_state_contains_agent_failure(&failed_state));
+
+        let successful_state = json!({
+            "turn_observability": {
+                "sub_agent_responses": {
+                    "agent_a": {"status": "completed", "response": "Agent A completed the step."},
+                    "agent_b": {"status": "completed", "response": "Agent B completed the step."}
+                }
+            }
+        });
+        assert!(!mas_state_contains_agent_failure(&successful_state));
+    }
 
     #[test]
     fn bearer_parser_extracts_only_one_well_formed_credential() {
