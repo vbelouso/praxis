@@ -56,6 +56,38 @@ def verify_existing(existing, desired):
             raise RuntimeError("Existing realm ownership or configuration differs; use a new realm or disable bootstrap")
 
 
+def ensure_federated_client(opener, base, realm_name, token):
+    """Create the ACME SPIFFE client without replacing an existing client."""
+    client = json.loads(Path("/bootstrap/acme-client.json").read_text())
+    realm_path = "/admin/realms/" + quote(realm_name, safe="") + "/clients"
+    client_path = realm_path + "?" + urlencode({"clientId": client["clientId"]})
+    status, matches = request(opener, "GET", base + client_path, token=token)
+    if status != 200:
+        raise RuntimeError("RHBK client lookup failed")
+    if matches:
+        existing = matches[0]
+        expected_attributes = client["attributes"]
+        actual_attributes = existing.get("attributes", {})
+        mapper_name = client["protocolMappers"][0]["name"]
+        expected_mapper = client["protocolMappers"][0]["config"]
+        actual_mappers = {mapper.get("name"): mapper for mapper in existing.get("protocolMappers", [])}
+        actual_mapper = actual_mappers.get(mapper_name, {})
+        if (
+            existing.get("clientAuthenticatorType") != "federated-jwt"
+            or existing.get("publicClient") is not False
+            or existing.get("serviceAccountsEnabled") is not True
+            or any(actual_attributes.get(key) != value for key, value in expected_attributes.items())
+            or actual_mapper.get("config", {}) != expected_mapper
+        ):
+            raise RuntimeError("Existing ACME federated client differs; refusing to overwrite it")
+        print("Existing ACME SPIFFE federated client matches this chart")
+        return
+    status, _ = request(opener, "POST", base + realm_path, client, token=token)
+    if status != 201:
+        raise RuntimeError("ACME SPIFFE federated client creation failed")
+    print("Created the ACME SPIFFE federated client")
+
+
 def main():
     """Authenticate the administrator and import only an absent test realm."""
     base = os.environ["RHBK_BASE_URL"]
@@ -84,13 +116,15 @@ def main():
     if status == 200:
         verify_existing(existing, realm)
         print("Existing realm has this release owner and configuration fingerprint; no changes applied")
-        return
-    if status != 404:
+    elif status == 404:
+        status, _ = request(opener, "POST", base + "/admin/realms", realm, token=token)
+        if status != 201:
+            raise RuntimeError("RHBK realm creation failed; no existing realm was overwritten")
+        print("Created the isolated workflow delegation realm")
+    else:
         raise RuntimeError("RHBK realm lookup failed")
-    status, _ = request(opener, "POST", base + "/admin/realms", realm, token=token)
-    if status != 201:
-        raise RuntimeError("RHBK realm creation failed; no existing realm was overwritten")
-    print("Created the isolated workflow delegation realm")
+    if os.environ.get("ACME_CLIENT_BOOTSTRAP_ENABLED") == "true":
+        ensure_federated_client(opener, base, realm["realm"], token)
 
 
 if __name__ == "__main__":

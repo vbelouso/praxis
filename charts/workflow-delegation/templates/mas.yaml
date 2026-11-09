@@ -1,5 +1,9 @@
 {{- if and .Values.application.enabled .Values.mas.enabled }}
 {{- $name := include "wd.name" . -}}
+{{- $masAdminUsers := .Values.mas.identity.adminUsers | deepCopy -}}
+{{- if and .Values.mas.test.enabled (empty .Values.mas.identity.issuerUri) -}}
+{{- $masAdminUsers = append $masAdminUsers "service-account-acme-agent-workload" | uniq -}}
+{{- end -}}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -316,7 +320,7 @@ spec:
             - name: REQUIRE_INTERNAL_USER
               value: {{ .Values.mas.identity.requireInternalUser | quote }}
             - name: ADMIN_ALLOWED_USERS
-              value: {{ toJson .Values.mas.identity.adminUsers | quote }}
+              value: {{ toJson $masAdminUsers | quote }}
             - name: LANGFUSE_ENABLED
               value: "false"
             - name: OTEL_TRACING_ENABLED
@@ -426,7 +430,7 @@ spec:
             - name: REQUIRE_INTERNAL_USER
               value: {{ .Values.mas.identity.requireInternalUser | quote }}
             - name: ADMIN_ALLOWED_USERS
-              value: {{ toJson .Values.mas.identity.adminUsers | quote }}
+              value: {{ toJson $masAdminUsers | quote }}
             - name: LANGFUSE_ENABLED
               value: "false"
             - name: OTEL_TRACING_ENABLED

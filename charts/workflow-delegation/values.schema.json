@@ -82,6 +82,21 @@
               }
             }
           }
+        },
+        "test": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "blueprintId": {
+              "type": "string"
+            },
+            "clientAssertionAudience": {
+              "type": "string",
+              "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)*$"
+            }
+          }
         }
       }
     },

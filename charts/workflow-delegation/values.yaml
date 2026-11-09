@@ -141,6 +141,13 @@ mas:
     requireInternalUser: false
     adminUsers:
       - acme-agent
+  test:
+    # Enable the autonomous ACME-to-MAS session acceptance test with helm test.
+    enabled: false
+    # Optional existing bounded blueprint. Empty creates and removes a temporary one.
+    blueprintId: ""
+    # JWT-SVID audience for the issuer that MAS trusts; defaults to its issuer URI.
+    clientAssertionAudience: ""
   routeTimeoutSeconds: 900
 
 # Install only Operators that the cluster does not already provide.

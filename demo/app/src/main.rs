@@ -31,6 +31,9 @@ const TARGETS_HEADER: &str = "x-workflow-targets";
 const SCOPE_HEADER: &str = "x-workflow-scope";
 const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
 const ORCHESTRATOR_JWT_SVID_AUDIENCE: &str = "workflow-orchestrator";
+// The Praxis/RHBK SPIFFE federation integration uses this extension value.
+// RFC 7523 §2.2 defines the separate jwt-bearer assertion type.
+const SPIFFE_CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe";
 
 /// Emit one structured trace line so every hop is independently auditable.
 ///
@@ -400,6 +403,9 @@ async fn run() -> Result<(), String> {
     if role_name == "acme-agent" {
         return run_acme_agent().await;
     }
+    if role_name == "mas-acme-agent" {
+        return run_mas_acme_agent().await;
+    }
     if role_name == "mas-spiffe-proxy" {
         return run_mas_spiffe_proxy().await;
     }
@@ -413,7 +419,7 @@ async fn run() -> Result<(), String> {
         "agent-a" | "agent-b" => Role::Agent(Arc::new(agent_config(&role_name, client.clone())?)),
         _ => {
             return Err(
-                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, acme-agent, or mas-spiffe-proxy"
+                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, acme-agent, mas-acme-agent, or mas-spiffe-proxy"
                     .to_owned(),
             );
         },
@@ -716,6 +722,7 @@ async fn run_acme_agent() -> Result<(), String> {
     let token_endpoint = format!("{issuer}/protocol/openid-connect/token");
     let client = Client::builder()
         .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| "unable to create HTTPS client".to_owned())?;
@@ -902,6 +909,535 @@ async fn run_acme_agent() -> Result<(), String> {
             _ => return Err("Orchestrator returned an unknown A2A task state".to_owned()),
         }
     }
+}
+
+async fn run_mas_acme_agent() -> Result<(), String> {
+    let issuer = required_https_url("MAS_SSO_ISSUER")?.trim_end_matches('/').to_owned();
+    let assertion_audience = required_https_url("MAS_CLIENT_ASSERTION_AUDIENCE")?;
+    let expected_spiffe_id = required_env("MAS_EXPECTED_SPIFFE_ID")?;
+    let mas_url = required_https_url("MAS_PUBLIC_URL")?.trim_end_matches('/').to_owned();
+    let configured_blueprint_id = env::var("MAS_BLUEPRINT_ID").unwrap_or_default();
+    let workflow_timeout_seconds = required_positive_seconds("MAS_WORKFLOW_TIMEOUT_SECONDS")?;
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| "unable to create HTTPS client".to_owned())?;
+    let workload_api = WorkloadApiClient::connect_env()
+        .await
+        .map_err(|_| "SPIFFE Workload API connection failed".to_owned())?;
+    let (mut access_token, token_lifetime_seconds) = obtain_mas_workload_token(
+        &client,
+        &workload_api,
+        &issuer,
+        &assertion_audience,
+        &expected_spiffe_id,
+    )
+    .await?;
+    let mut token_expires_at = tokio::time::Instant::now() + Duration::from_secs(token_lifetime_seconds);
+
+    let owns_blueprint = configured_blueprint_id.is_empty();
+    let blueprint_id = if owns_blueprint {
+        let id = create_mas_acceptance_blueprint(
+            &client,
+            &workload_api,
+            &mas_url,
+            &issuer,
+            &assertion_audience,
+            &expected_spiffe_id,
+            &mut access_token,
+            &mut token_expires_at,
+        )
+        .await?;
+        println!("ACME_MAS_BLUEPRINT_CREATED blueprint_id={id}");
+        id
+    } else {
+        configured_blueprint_id
+    };
+
+    println!("ACME_MAS_SUBMISSION_STARTED spiffe_id={expected_spiffe_id}");
+    let session_result = run_mas_acceptance_session(
+        &client,
+        &workload_api,
+        &mas_url,
+        &issuer,
+        &assertion_audience,
+        &expected_spiffe_id,
+        &blueprint_id,
+        workflow_timeout_seconds,
+        &mut access_token,
+        &mut token_expires_at,
+    )
+    .await;
+
+    let blueprint_cleanup_result = if owns_blueprint {
+        remove_mas_acceptance_blueprint(
+            &client,
+            &workload_api,
+            &mas_url,
+            &issuer,
+            &assertion_audience,
+            &expected_spiffe_id,
+            &blueprint_id,
+            &mut access_token,
+            &mut token_expires_at,
+        )
+        .await
+    } else {
+        Ok(())
+    };
+    let (session_id, workflow_id, state) = match session_result {
+        Ok(result) => result,
+        Err(session_error) => {
+            if let Err(cleanup_error) = blueprint_cleanup_result {
+                eprintln!("ACME_MAS_BLUEPRINT_CLEANUP_FAILED error={cleanup_error}");
+            }
+            return Err(session_error);
+        },
+    };
+    blueprint_cleanup_result?;
+    println!("ACME_MAS_WORKFLOW_COMPLETED workflow_id={workflow_id}");
+    trace(
+        "acme-agent",
+        "mas_workflow_completed",
+        json!({
+            "caller_spiffe_id": expected_spiffe_id,
+            "token_lifetime_seconds": token_lifetime_seconds,
+            "session_id": session_id,
+            "workflow_id": workflow_id,
+            "state_fields": state.as_object().map(|object| object.keys().collect::<Vec<_>>()),
+        }),
+    );
+    Ok(())
+}
+
+async fn create_mas_acceptance_blueprint(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    mas_url: &str,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+    access_token: &mut Zeroizing<String>,
+    token_expires_at: &mut tokio::time::Instant,
+) -> Result<String, String> {
+    refresh_mas_workload_token_if_needed(
+        client,
+        workload_api,
+        issuer,
+        assertion_audience,
+        expected_spiffe_id,
+        access_token,
+        token_expires_at,
+    )
+    .await?;
+    let blueprint = json!({
+        "name": "Praxis ACME autonomous acceptance",
+        "description": "Bounded MAS workflow using built-in question and final-answer nodes.",
+        "nodes": [
+            {
+                "rid": "acme_question",
+                "name": "ACME question",
+                "type": "user_question_node",
+                "config": {"type": "user_question_node"}
+            },
+            {
+                "rid": "acme_final_answer",
+                "name": "ACME final answer",
+                "type": "final_answer_node",
+                "config": {"type": "final_answer_node"}
+            }
+        ],
+        "plan": [
+            {"uid": "acme_question_step", "node": "acme_question"},
+            {
+                "uid": "acme_final_answer_step",
+                "after": "acme_question_step",
+                "node": "acme_final_answer"
+            }
+        ]
+    });
+    let blueprint_raw =
+        serde_json::to_string(&blueprint).map_err(|_| "MAS blueprint serialization failed".to_owned())?;
+    let response = client
+        .post(format!("{mas_url}/api/blueprints/blueprint.save"))
+        .bearer_auth(access_token.as_str())
+        .json(&json!({"blueprintRaw": blueprint_raw}))
+        .send()
+        .await
+        .map_err(|_| "MAS blueprint creation request failed".to_owned())?;
+    if response.status() != StatusCode::CREATED {
+        return Err(format!("MAS blueprint creation returned HTTP {}", response.status()));
+    }
+    let saved: Value = response
+        .json()
+        .await
+        .map_err(|_| "MAS blueprint creation response was malformed".to_owned())?;
+    saved
+        .get("blueprint_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "MAS blueprint creation response did not contain an ID".to_owned())
+}
+
+async fn run_mas_acceptance_session(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    mas_url: &str,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+    blueprint_id: &str,
+    workflow_timeout_seconds: u64,
+    access_token: &mut Zeroizing<String>,
+    token_expires_at: &mut tokio::time::Instant,
+) -> Result<(String, String, Value), String> {
+    refresh_mas_workload_token_if_needed(
+        client,
+        workload_api,
+        issuer,
+        assertion_audience,
+        expected_spiffe_id,
+        access_token,
+        token_expires_at,
+    )
+    .await?;
+    let create_response = client
+        .post(format!("{mas_url}/api/sessions/user.session.create"))
+        .bearer_auth(access_token.as_str())
+        .json(&json!({"blueprintId": blueprint_id, "metadata": {}}))
+        .send()
+        .await
+        .map_err(|_| "MAS session creation request failed".to_owned())?;
+    if create_response.status() != StatusCode::OK {
+        return Err(format!(
+            "MAS session creation returned HTTP {}",
+            create_response.status()
+        ));
+    }
+    let session_id: String = create_response
+        .json()
+        .await
+        .map_err(|_| "MAS session creation response was malformed".to_owned())?;
+    if session_id.is_empty() {
+        return Err("MAS session creation response did not contain a session ID".to_owned());
+    }
+    println!("ACME_MAS_SESSION_CREATED session_id={session_id}");
+
+    let execution_result = async {
+        refresh_mas_workload_token_if_needed(
+            client,
+            workload_api,
+            issuer,
+            assertion_audience,
+            expected_spiffe_id,
+            access_token,
+            token_expires_at,
+        )
+        .await?;
+        let submit_response = client
+            .post(format!("{mas_url}/api/sessions/user.session.submit"))
+            .bearer_auth(access_token.as_str())
+            .json(&json!({
+                "sessionId": session_id,
+                "inputs": {"question": "Run the ACME autonomous acceptance workflow."},
+                "scope": "public"
+            }))
+            .send()
+            .await
+            .map_err(|_| "MAS session submission request failed".to_owned())?;
+        if submit_response.status() != StatusCode::ACCEPTED {
+            return Err(format!(
+                "MAS session submission returned HTTP {}",
+                submit_response.status()
+            ));
+        }
+        let submission: Value = submit_response
+            .json()
+            .await
+            .map_err(|_| "MAS session submission response was malformed".to_owned())?;
+        let workflow_id = submission
+            .get("workflowId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "MAS session submission response did not contain a workflow ID".to_owned())?;
+        if submission.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
+            return Err("MAS session submission response changed the session ID".to_owned());
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(workflow_timeout_seconds);
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("MAS workflow did not complete before the ACME test deadline".to_owned());
+            }
+            sleep(Duration::from_secs(2)).await;
+            refresh_mas_workload_token_if_needed(
+                client,
+                workload_api,
+                issuer,
+                assertion_audience,
+                expected_spiffe_id,
+                access_token,
+                token_expires_at,
+            )
+            .await?;
+            let status_response = client
+                .get(format!("{mas_url}/api/sessions/session.status.get"))
+                .query(&[("sessionId", session_id.as_str())])
+                .bearer_auth(access_token.as_str())
+                .send()
+                .await
+                .map_err(|_| "MAS session status request failed".to_owned())?;
+            if status_response.status() != StatusCode::OK {
+                return Err(format!("MAS session status returned HTTP {}", status_response.status()));
+            }
+            let status: Value = status_response
+                .json()
+                .await
+                .map_err(|_| "MAS session status response was malformed".to_owned())?;
+            match status.as_str() {
+                Some("COMPLETED") => break,
+                Some("FAILED" | "CANCELLED") => {
+                    return Err(format!(
+                        "MAS workflow ended with {}",
+                        status.as_str().unwrap_or("unknown status")
+                    ));
+                },
+                Some(_) => continue,
+                None => return Err("MAS session status response was not a string".to_owned()),
+            }
+        }
+
+        refresh_mas_workload_token_if_needed(
+            client,
+            workload_api,
+            issuer,
+            assertion_audience,
+            expected_spiffe_id,
+            access_token,
+            token_expires_at,
+        )
+        .await?;
+        let state_response = client
+            .get(format!("{mas_url}/api/sessions/session.state.get"))
+            .query(&[("sessionId", session_id.as_str())])
+            .bearer_auth(access_token.as_str())
+            .send()
+            .await
+            .map_err(|_| "MAS session state request failed".to_owned())?;
+        if state_response.status() != StatusCode::OK {
+            return Err(format!("MAS session state returned HTTP {}", state_response.status()));
+        }
+        let state: Value = state_response
+            .json()
+            .await
+            .map_err(|_| "MAS session state response was malformed".to_owned())?;
+        if !state.is_object() {
+            return Err("MAS session state response was not an object".to_owned());
+        }
+        Ok((workflow_id.to_owned(), state))
+    }
+    .await;
+
+    let cleanup_result = cleanup_mas_session(
+        client,
+        workload_api,
+        mas_url,
+        issuer,
+        assertion_audience,
+        expected_spiffe_id,
+        &session_id,
+        access_token,
+        token_expires_at,
+    )
+    .await;
+    let (workflow_id, state) = match execution_result {
+        Ok(result) => result,
+        Err(execution_error) => {
+            if let Err(cleanup_error) = cleanup_result {
+                eprintln!("ACME_MAS_SESSION_CLEANUP_FAILED error={cleanup_error}");
+            }
+            return Err(execution_error);
+        },
+    };
+    cleanup_result?;
+    Ok((session_id, workflow_id, state))
+}
+
+async fn cleanup_mas_session(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    mas_url: &str,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+    session_id: &str,
+    access_token: &mut Zeroizing<String>,
+    token_expires_at: &mut tokio::time::Instant,
+) -> Result<(), String> {
+    refresh_mas_workload_token_if_needed(
+        client,
+        workload_api,
+        issuer,
+        assertion_audience,
+        expected_spiffe_id,
+        access_token,
+        token_expires_at,
+    )
+    .await?;
+    let response = client
+        .delete(format!("{mas_url}/api/sessions/session.delete"))
+        .query(&[("sessionId", session_id)])
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+        .map_err(|_| "MAS session cleanup request failed".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!("MAS session cleanup returned HTTP {}", response.status()));
+    }
+    Ok(())
+}
+
+async fn remove_mas_acceptance_blueprint(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    mas_url: &str,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+    blueprint_id: &str,
+    access_token: &mut Zeroizing<String>,
+    token_expires_at: &mut tokio::time::Instant,
+) -> Result<(), String> {
+    refresh_mas_workload_token_if_needed(
+        client,
+        workload_api,
+        issuer,
+        assertion_audience,
+        expected_spiffe_id,
+        access_token,
+        token_expires_at,
+    )
+    .await?;
+    let response = client
+        .delete(format!("{mas_url}/api/blueprints/remove.blueprint"))
+        .query(&[("blueprintId", blueprint_id)])
+        .bearer_auth(access_token.as_str())
+        .send()
+        .await
+        .map_err(|_| "MAS blueprint cleanup request failed".to_owned())?;
+    if !response.status().is_success() {
+        return Err(format!("MAS blueprint cleanup returned HTTP {}", response.status()));
+    }
+    Ok(())
+}
+
+async fn refresh_mas_workload_token_if_needed(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+    access_token: &mut Zeroizing<String>,
+    token_expires_at: &mut tokio::time::Instant,
+) -> Result<(), String> {
+    if tokio::time::Instant::now() + Duration::from_secs(15) < *token_expires_at {
+        return Ok(());
+    }
+    let (renewed_token, lifetime_seconds) =
+        obtain_mas_workload_token(client, workload_api, issuer, assertion_audience, expected_spiffe_id).await?;
+    *access_token = renewed_token;
+    *token_expires_at = tokio::time::Instant::now() + Duration::from_secs(lifetime_seconds);
+    Ok(())
+}
+
+async fn obtain_mas_workload_token(
+    client: &Client,
+    workload_api: &WorkloadApiClient,
+    issuer: &str,
+    assertion_audience: &str,
+    expected_spiffe_id: &str,
+) -> Result<(Zeroizing<String>, u64), String> {
+    let caller_svid = fetch_workload_token(assertion_audience)
+        .await
+        .map_err(|_| "ACME workload JWT-SVID fetch failed".to_owned())?;
+    let caller_identity = workload_api
+        .validate_jwt_token(assertion_audience, caller_svid.as_str())
+        .await
+        .map_err(|_| "ACME workload JWT-SVID validation failed".to_owned())?;
+    if caller_identity.spiffe_id().to_string() != expected_spiffe_id {
+        return Err("ACME workload SPIFFE ID did not match the configured federation client".to_owned());
+    }
+    let response = client
+        .post(format!("{issuer}/protocol/openid-connect/token"))
+        .form(&[
+            ("grant_type", "client_credentials"),
+            ("client_assertion_type", SPIFFE_CLIENT_ASSERTION_TYPE),
+            ("client_assertion", caller_svid.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|_| "ACME workload token request failed".to_owned())?;
+    if response.status() != StatusCode::OK {
+        return Err(format!(
+            "OAuth issuer rejected the ACME workload token request with HTTP {}",
+            response.status()
+        ));
+    }
+    let mut response_body = Zeroizing::new(
+        response
+            .text()
+            .await
+            .map_err(|_| "ACME workload token response was unreadable".to_owned())?,
+    );
+    let mut token_response: MasOAuthTokenResponse = serde_json::from_str(response_body.as_str())
+        .map_err(|_| "ACME workload token response was malformed".to_owned())?;
+    let access_token = Zeroizing::new(std::mem::take(&mut token_response.access_token));
+    let is_bearer = token_response.token_type.eq_ignore_ascii_case("Bearer");
+    let expires_in = token_response.expires_in.filter(|seconds| *seconds > 0);
+    drop(token_response);
+    response_body.zeroize();
+    if access_token.is_empty() {
+        return Err("OAuth issuer response did not contain an access token".to_owned());
+    }
+    if !is_bearer {
+        return Err("OAuth issuer returned an unsupported token type".to_owned());
+    }
+    let expires_in =
+        expires_in.ok_or_else(|| "OAuth issuer response did not contain a valid token lifetime".to_owned())?;
+    Ok((access_token, expires_in))
+}
+
+#[derive(Deserialize)]
+struct MasOAuthTokenResponse {
+    access_token: String,
+    token_type: String,
+    expires_in: Option<u64>,
+    refresh_token: Option<String>,
+    id_token: Option<String>,
+}
+
+impl Drop for MasOAuthTokenResponse {
+    fn drop(&mut self) {
+        self.access_token.zeroize();
+        if let Some(token) = &mut self.refresh_token {
+            token.zeroize();
+        }
+        if let Some(token) = &mut self.id_token {
+            token.zeroize();
+        }
+    }
+}
+
+fn required_positive_seconds(name: &str) -> Result<u64, String> {
+    let value = required_env(name)?;
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .ok_or_else(|| format!("{name} must be a positive integer"))
 }
 
 fn summary_matches_acceptance(summary: &Value) -> bool {

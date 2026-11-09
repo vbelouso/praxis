@@ -16,7 +16,14 @@ mas:
   # For Console login, set identity.issuerUri to the Console SSO realm.
   # For stage: https://sso.stage.redhat.com/auth/realms/redhat-external
   # identity.audience: "" preserves the upstream MAS audience setting.
-  # The automated MAS test uses RHBK and runs only without an issuer override.
+  # Enable the ACME-to-MAS session acceptance test with `helm test`.
+  # Leave blueprintId empty to create and remove a temporary bounded workflow.
+  test:
+    enabled: false
+    blueprintId: ""
+    # Configure the federated client in the issuer selected by identity.issuerUri.
+    # The chart can create it only in its own RHBK realm.
+    clientAssertionAudience: ""
   images:
     api: quay.io/redhat-services-prod/mas-tenant/mas-api:<mas-image-tag>
     mongo:

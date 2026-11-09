@@ -17,14 +17,26 @@ Inspect the acceptance Job:
 {{- else }}
 The Rust demonstration Orchestrator and its acceptance test are disabled.
 The ACME simulation code and Agent A/B remain available.
-Enable demo.rustOrchestrator.enabled to deploy the Rust Orchestrator and run its test.
+Set mas.test.enabled=true, then run the ACME acceptance test:
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --filter name=workflow-acme-agent --logs --timeout 15m
+With an empty mas.test.blueprintId, the ACME workload creates and removes a temporary bounded workflow through Praxis.
+The test submits an ACME request through the Praxis MAS front door and waits for MAS workflow completion.
+The Console path through this route has already been validated; use the retained evidence unless a relevant change requires a regression check.
 {{- end }}
 
 {{- if and .Values.mas.enabled .Values.mas.identity.issuerUri }}
 MAS API uses external SSO: {{ .Values.mas.identity.issuerUri }}
-Validate MAS through Console with your private login token.
-The RHBK-based MAS acceptance Job is not registered with this issuer override.
+Use this issuer for the Console use case.
+For autonomous ACME validation, set `mas.identity.issuerUri` to an empty string and enable `rhbk.bootstrap.enabled` and `mas.test.enabled`.
+This selects the chart-managed internal RHBK issuer and creates or verifies the `acme-agent-workload` client for:
+  spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ include "wd.name" . }}-acme-agent
+The JWT-SVID audience defaults to the internal RHBK issuer. Set `mas.test.clientAssertionAudience` only when the realm uses a different accepted audience.
+After the ACME test, restore the Console issuer and set `mas.test.enabled` to `false`.
 {{- end }}
+
+The ACME test presents its SPIFFE JWT-SVID as the client assertion in a `client_credentials` request to the configured issuer.
+The test then submits a session through the Praxis MAS front door with that access token.
+`mas.enableSpiffe` configures the separate worker-to-Agent path. MAS does not currently provide the trusted workflow and session context Praxis requires for delegated Agent calls.
 
 This integration environment uses restart-destructive session stores.
 Uninstalling the release does not delete the RHBK realm or supplied Secrets.
