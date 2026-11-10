@@ -16,6 +16,15 @@
         "enableSpiffe": {
           "type": "boolean"
         },
+        "worker": {
+          "type": "object",
+          "properties": {
+            "replicas": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
         "imagePullPolicy": {
           "type": "string",
           "enum": ["Always", "IfNotPresent", "Never"]
@@ -137,6 +146,33 @@
                   "minLength": 1
                 }
               }
+            },
+            "blueprintId": {
+              "type": "string"
+            },
+            "agentAUid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agentBUid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "adapterImage": {
+              "type": "string",
+              "minLength": 1
+            },
+            "observerCredentials": {
+              "type": "object",
+              "properties": {
+                "secretName": {
+                  "type": "string"
+                },
+                "secretKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
             }
           },
           "allOf": [
@@ -155,7 +191,12 @@
                   "apiPrincipal",
                   "workerPrincipal",
                   "identityKeyDirectory",
-                  "serviceKeys"
+                  "serviceKeys",
+                  "blueprintId",
+                  "agentAUid",
+                  "agentBUid",
+                  "adapterImage",
+                  "observerCredentials"
                 ],
                 "properties": {
                   "identityKeyDirectory": {
@@ -173,6 +214,17 @@
                       }
                     },
                     "required": ["secretName", "apiKey", "workerKey"]
+                  },
+                  "blueprintId": {
+                    "minLength": 1
+                  },
+                  "observerCredentials": {
+                    "properties": {
+                      "secretName": {
+                        "minLength": 1
+                      }
+                    },
+                    "required": ["secretName", "secretKey"]
                   }
                 }
               }
@@ -183,6 +235,9 @@
           "type": "object",
           "properties": {
             "enabled": {
+              "type": "boolean"
+            },
+            "requirePostExpiryTokens": {
               "type": "boolean"
             },
             "blueprintId": {

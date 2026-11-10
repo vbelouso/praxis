@@ -26,14 +26,18 @@ REVIEWED_REVISION = "011ff75459fc8f29be086a3c0de6229957b41ad8"
 def run_probe(root):
     sys.dont_write_bytecode = True
     sys.path[:0] = [
-        str(root / "lib"), str(root / "adapters"),
-        str(root / "global_utils" / "src"), str(root),
+        str(root / "lib"),
+        str(root / "adapters"),
+        str(root / "global_utils" / "src"),
+        str(root),
     ]
 
     from flask import Flask
     from inbound.flask.endpoints.sessions import sessions_bp
     from mas.core.auth.models import AuthCredentials
-    from mas.core.execution_context import SessionContext
+    from mas.core.element_deps import ElementBuildContext
+    from mas.core.execution_context import ExecutionContextHolder, SessionContext
+    from mas.engine.distributed.node_executor import NodeExecutor
     from mas.core.identity import Identity
     from mas.elements.llms.common.chat.message import ChatMessage, Role
     from mas.elements.nodes.a2a_agent.a2a_agent_node import A2AAgentNode
@@ -41,6 +45,10 @@ def run_probe(root):
     from mas.elements.nodes.common.workload.thread import Thread
     from mas.elements.nodes.user_question.user_question import UserQuestionNode
     from mas.elements.providers.a2a_client.converter import A2AConverter
+    from mas.elements.providers.mcp_server_client.config import McpProviderConfig
+    from mas.elements.providers.mcp_server_client.mcp_provider_factory import (
+        McpProviderFactory,
+    )
     from mas.graph.state.graph_state import GraphState
     from mas.session.domain.session_record import SessionRecord
     from mas.session.execution.input_projector import SessionInputProjector
@@ -51,7 +59,9 @@ def run_probe(root):
         if name.split(".")[0] in {"mas", "inbound", "global_utils", "config"}:
             filename = getattr(module, "__file__", None)
             if filename and not Path(filename).resolve().is_relative_to(root):
-                raise RuntimeError(f"Imported {name} from outside the supplied checkout")
+                raise RuntimeError(
+                    f"Imported {name} from outside the supplied checkout"
+                )
 
     class Repository:
         """Use copies to model the persistence boundary, not shared objects."""
@@ -96,7 +106,8 @@ def run_probe(root):
                 identity=identity,
                 blueprint_id="probe-blueprint",
                 execution_context=SessionContext(
-                    session_id=self.session_id, identity=identity,
+                    session_id=self.session_id,
+                    identity=identity,
                 ),
             )
             self.repo = Repository(record)
@@ -105,14 +116,18 @@ def run_probe(root):
             def build_session(session_id):
                 current = self.repo.fetch(session_id)
                 return SimpleNamespace(
-                    record=current, execution_context=current.execution_context,
+                    record=current,
+                    execution_context=current.execution_context,
                 )
 
             manager = SimpleNamespace(
-                get_record=self.repo.fetch, get_session=build_session,
+                get_record=self.repo.fetch,
+                get_session=build_session,
             )
             self.service = SessionService(
-                manager, SessionInputProjector(self.repo), self.engine,
+                manager,
+                SessionInputProjector(self.repo),
+                self.engine,
             )
             self.lifecycle = SessionLifecycle(self.repo)
             self.app = Flask(__name__)
@@ -120,9 +135,12 @@ def run_probe(root):
             self.app.container = SimpleNamespace(
                 session_service=self.service,
                 settings_service=None,
-                token_validator=SimpleNamespace(validate=lambda token: AuthCredentials(
-                    token=token, claims={"sub": "probe-user"},
-                )),
+                token_validator=SimpleNamespace(
+                    validate=lambda token: AuthCredentials(
+                        token=token,
+                        claims={"sub": "probe-user"},
+                    )
+                ),
             )
             self.app.register_blueprint(sessions_bp, url_prefix="/sessions")
             self.client = self.app.test_client()
@@ -130,19 +148,22 @@ def run_probe(root):
 
         def submit(self):
             return self.client.post(
-                "/sessions/user.session.submit", headers=self.headers,
+                "/sessions/user.session.submit",
+                headers=self.headers,
                 json={"sessionId": self.session_id, "inputs": {"user_prompt": "probe"}},
             )
 
         def state(self):
             return self.client.get(
-                "/sessions/session.state.get", headers=self.headers,
+                "/sessions/session.state.get",
+                headers=self.headers,
                 query_string={"sessionId": self.session_id},
             ).get_json()
 
         def status(self):
             return self.client.get(
-                "/sessions/session.status.get", headers=self.headers,
+                "/sessions/session.status.get",
+                headers=self.headers,
                 query_string={"sessionId": self.session_id},
             ).get_json()
 
@@ -152,7 +173,9 @@ def run_probe(root):
             body = response.get_json()
             self.assertEqual(body["sessionId"], self.session_id)
             self.assertEqual(body["workflowId"], self.repo.record.engine_handle)
-            self.assertEqual(self.state()["turn_observability"]["turn_id"], body["workflowId"])
+            self.assertEqual(
+                self.state()["turn_observability"]["turn_id"], body["workflowId"]
+            )
 
         def test_later_submission_replaces_session_snapshot(self):
             first = self.submit().get_json()["workflowId"]
@@ -160,7 +183,9 @@ def run_probe(root):
             self.assertNotEqual(first, second)
             self.assertEqual(self.state()["turn_observability"]["turn_id"], second)
             self.assertEqual(self.status(), "QUEUED")
-            self.assertEqual(self.engine.requests[0].session_context.engine_handle, first)
+            self.assertEqual(
+                self.engine.requests[0].session_context.engine_handle, first
+            )
 
         def test_execution_submission_precedes_http_response(self):
             seen = []
@@ -193,12 +218,19 @@ def run_probe(root):
             self.lifecycle.begin(record, "public")
             running_state = record.graph_state.model_copy(deep=True)
             running_state.turn_observability["delegation_dispatches"] = {
-                "task-one": {"child_thread_id": "context-one", "target_agent_uid": "agent_a"},
+                "task-one": {
+                    "child_thread_id": "context-one",
+                    "target_agent_uid": "agent_a",
+                },
             }
-            self.assertEqual(self.state()["turn_observability"]["delegation_dispatches"], {})
+            self.assertEqual(
+                self.state()["turn_observability"]["delegation_dispatches"], {}
+            )
             self.lifecycle.complete(record, running_state)
             self.assertEqual(self.status(), "COMPLETED")
-            self.assertIn("task-one", self.state()["turn_observability"]["delegation_dispatches"])
+            self.assertIn(
+                "task-one", self.state()["turn_observability"]["delegation_dispatches"]
+            )
 
         def test_failure_and_cancellation_do_not_publish_live_graph_state(self):
             for terminal in ("fail", "cancel"):
@@ -208,13 +240,17 @@ def run_probe(root):
                     record = self.repo.fetch(self.session_id)
                     self.lifecycle.begin(record, "public")
                     running_state = record.graph_state.model_copy(deep=True)
-                    running_state.turn_observability["delegation_dispatches"] = {"live-task": {}}
+                    running_state.turn_observability["delegation_dispatches"] = {
+                        "live-task": {}
+                    }
                     if terminal == "fail":
                         self.lifecycle.fail(record, RuntimeError("synthetic failure"))
                     else:
                         self.lifecycle.cancel(record)
                     self.assertIn(self.status(), {"FAILED", "CANCELLED"})
-                    self.assertEqual(self.state()["turn_observability"]["delegation_dispatches"], {})
+                    self.assertEqual(
+                        self.state()["turn_observability"]["delegation_dispatches"], {}
+                    )
 
         def test_later_session_status_does_not_describe_original_execution(self):
             original = self.submit().get_json()["workflowId"]
@@ -230,7 +266,8 @@ def run_probe(root):
             record = self.repo.fetch(self.session_id)
             self.lifecycle.begin(record, "public")
             response = self.client.post(
-                "/sessions/session.cancel", headers=self.headers,
+                "/sessions/session.cancel",
+                headers=self.headers,
                 json={"sessionId": self.session_id},
             )
             self.assertEqual(response.status_code, 200)
@@ -240,7 +277,12 @@ def run_probe(root):
 
         def test_stream_projection_excludes_execution_binding_channels(self):
             projected = GraphState().get_streamable_state()
-            for channel in ("threads", "workspaces", "inter_packets", "turn_observability"):
+            for channel in (
+                "threads",
+                "workspaces",
+                "inter_packets",
+                "turn_observability",
+            ):
                 self.assertNotIn(channel, projected)
 
         def test_question_node_reuses_thread_but_generates_new_task_ids(self):
@@ -266,7 +308,9 @@ def run_probe(root):
             transport = Mock(return_value=(message, {}))
             node = SimpleNamespace(
                 a2a_provider=SimpleNamespace(send_message_sync=transport),
-                _wait_for_completion=True, _poll_interval=1, _max_poll_attempts=1,
+                _wait_for_completion=True,
+                _poll_interval=1,
+                _max_poll_attempts=1,
             )
             wire_messages = []
             tasks = [Task.create("probe", thread_id="reused-context") for _ in range(2)]
@@ -276,12 +320,90 @@ def run_probe(root):
                 kwargs = transport.call_args.kwargs
                 self.assertNotIn("task_id", kwargs)
                 self.assertNotIn("workflow_id", kwargs)
-                wire = MessageToDict(converter.to_a2a_message(
-                    message, context_id=kwargs["context_id"],
-                ), preserving_proto_field_name=True)
+                wire = MessageToDict(
+                    converter.to_a2a_message(
+                        message,
+                        context_id=kwargs["context_id"],
+                    ),
+                    preserving_proto_field_name=True,
+                )
                 self.assertTrue(wire.pop("message_id"))
                 wire_messages.append(wire)
             self.assertEqual(wire_messages[0], wire_messages[1])
+
+        def test_submit_preserves_caller_and_trace_context_without_new_fields(self):
+            credentials = AuthCredentials(
+                token="synthetic-submit-credential",
+                claims={"sub": "submitter"},
+            )
+            with (
+                patch("mas.session.service.get_trace_id", return_value="trace-fixture"),
+                patch("mas.session.service.get_span_id", return_value="span-fixture"),
+            ):
+                self.service.submit(
+                    self.session_id, {"user_prompt": "probe"}, credentials=credentials
+                )
+            request = self.engine.requests[-1]
+            self.assertEqual(request.run_context.credentials, credentials)
+            self.assertEqual(request.run_context.auth_token, credentials.token)
+            self.assertEqual(
+                request.run_context.trace_context,
+                {
+                    "trace_id": "trace-fixture",
+                    "span_id": "span-fixture",
+                },
+            )
+            self.assertEqual(
+                set(request.run_context.model_dump()),
+                {
+                    "hitl_enabled",
+                    "credentials",
+                    "trace_context",
+                },
+            )
+            self.assertNotIn(credentials.token, self.repo.record.model_dump_json())
+
+        def test_mcp_caller_fallback_and_static_token_precedence_remain_intact(self):
+            self.assertEqual(self.submit().status_code, 202)
+            holder = ExecutionContextHolder()
+            holder.run = self.engine.requests[-1].run_context
+            deps = ElementBuildContext(execution_ctx=holder)
+            factory = McpProviderFactory()
+            config = McpProviderConfig(
+                mcp_url="https://mcp.invalid/",
+                additional_headers={"X-MCP-Fixture": "retained"},
+            )
+            headers = factory._build_headers(config, deps=deps)
+            self.assertEqual(
+                headers,
+                {
+                    "Authorization": self.headers["Authorization"],
+                    "X-MCP-Fixture": "retained",
+                },
+            )
+            static = config.model_copy(update={"bearer_token": "synthetic-static-mcp"})
+            self.assertEqual(
+                factory._build_headers(static, deps=deps)["Authorization"],
+                "Bearer synthetic-static-mcp",
+            )
+            self.assertEqual(config.additional_headers, {"X-MCP-Fixture": "retained"})
+
+        def test_tracing_uses_authenticated_submitter_before_session_owner(self):
+            credentials = AuthCredentials(
+                token="synthetic-submit-credential",
+                claims={"sub": "different-submitter"},
+            )
+            self.service.submit(
+                self.session_id, {"user_prompt": "probe"}, credentials=credentials
+            )
+            request = self.engine.requests[-1]
+            owner = request.session_context.identity_id
+            self.assertNotEqual(owner, credentials.user_id)
+            self.assertEqual(
+                NodeExecutor._trace_user_id(request.run_context, owner),
+                credentials.user_id,
+            )
+            self.assertEqual(NodeExecutor._trace_user_id(None, owner), owner)
 
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ContractProbe)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
@@ -294,19 +416,38 @@ def main():
     args = parser.parse_args()
     root = args.mas_root.resolve(strict=True)
     revision = subprocess.check_output(
-        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True,
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        text=True,
     ).strip()
     if revision != REVIEWED_REVISION:
-        parser.error(f"Expected reviewed MAS revision {REVIEWED_REVISION}; got {revision}")
-    status_command = ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"]
+        parser.error(
+            f"Expected reviewed MAS revision {REVIEWED_REVISION}; got {revision}"
+        )
+    status_command = [
+        "git",
+        "-C",
+        str(root),
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ]
     if subprocess.check_output(status_command, text=True):
         parser.error("MAS checkout must be clean before running this read-only probe")
     print(f"MAS baseline: {revision}", flush=True)
     try:
         with (
-            patch("socket.socket.connect", side_effect=AssertionError("Network access is forbidden")),
-            patch("socket.socket.connect_ex", side_effect=AssertionError("Network access is forbidden")),
-            patch("socket.getaddrinfo", side_effect=AssertionError("Network access is forbidden")),
+            patch(
+                "socket.socket.connect",
+                side_effect=AssertionError("Network access is forbidden"),
+            ),
+            patch(
+                "socket.socket.connect_ex",
+                side_effect=AssertionError("Network access is forbidden"),
+            ),
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("Network access is forbidden"),
+            ),
         ):
             success = run_probe(root)
     finally:

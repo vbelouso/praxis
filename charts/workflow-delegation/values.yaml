@@ -93,6 +93,8 @@ mas:
         memory: 2Gi
   worker:
     threads: "2"
+    # Set to zero to pause execution for the Token_A expiry acceptance check.
+    replicas: 1
     resources:
       requests:
         cpu: 250m
@@ -136,9 +138,17 @@ mas:
     adminUsers:
       - acme-agent
   delegation:
-    # Enable PPE API-key authentication for the MAS-to-Praxis lifecycle path.
+    # Enable the Praxis-owned per-run adapter and PPE lifecycle authentication.
     # The referenced Secrets must be provisioned outside Helm.
     enabled: false
+    blueprintId: ""
+    agentAUid: agent_a
+    agentBUid: agent_b
+    adapterImage: registry.access.redhat.com/ubi9/python-312@sha256:03eb6c797d3023bfa218aea6c5a1db130e2d1766ef9a1f082d5285b88aaa25f7
+    # A separate MAS-accepted admin bearer, refreshed outside this adapter.
+    observerCredentials:
+      secretName: ""
+      secretKey: bearer
     identityNamespace: mas
     apiPrincipal: mas-api
     workerPrincipal: mas-worker
@@ -152,6 +162,8 @@ mas:
   test:
     # Enable the autonomous ACME-to-MAS session acceptance test with helm test.
     enabled: false
+    # Enable for the controlled Worker pause/resume expiry test.
+    requirePostExpiryTokens: false
     # Existing MAS workflow that invokes Agent A and Agent B; required when enabled.
     blueprintId: ""
     # Agent node UIDs used by the demo MAS blueprint.

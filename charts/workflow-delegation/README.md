@@ -4,7 +4,7 @@ The chart installs the OpenShift workflow delegation demo with one Helm command.
 
 The chart pins MAS to the reviewed baseline image digest. That baseline does not implement the proposed Praxis delegation lifecycle or the `X-Delegation-Subject-Token` submit header. This Praxis repository does not change MAS source code. Praxis integrates through public MAS HTTP and A2A interfaces; it does not query or connect to Temporal.
 
-Praxis uses restart-destructive in-memory delegation stores in this demo. A newly provisioned RHBK instance and PostgreSQL database each use one replica. These settings validate the lifecycle and do not provide production high availability.
+Praxis uses restart-destructive in-memory delegation stores in this demo. The optional integration adapter also keeps run records in one process. A newly provisioned RHBK instance and PostgreSQL database each use one replica. These settings do not provide production high availability.
 
 ## Requirements
 
@@ -39,13 +39,39 @@ The chart performs the following operations:
 5. Reuse credential Secrets or create the demo caller and database credentials. Copy generated RHBK administrator credentials into the release namespace when needed.
 6. Deploy application workloads and run the realm bootstrap hook.
 
-When `mas.delegation.enabled=true`, provision the API-key identity directory and distinct MAS API and Worker service keys as external Secrets before installing. The values example lists the Secret names and keys. Keep the raw keys out of Helm values and source control.
+When `mas.delegation.enabled=true`, provision three external Secrets: the PPE API-key identity directory, distinct API and Worker service keys, and a MAS-accepted administrator bearer for observation and blueprint management. Set `mas.delegation.blueprintId` to the reviewed Agent A/B blueprint and configure its node UIDs. The values example lists the Secret names and keys. Keep raw credentials out of Helm values and source control. The delegation profile rejects test.captureTokens=true. Its Agents return and trace only the issuer, subject, audience, scope, issue time, and expiry needed by acceptance. Optional raw capture remains available only in the compatibility profile.
 
-`mas.delegation.enabled=true` selects the PPE profile: the MAS API key can INITIATE and compensate a failed submission, and the Worker key can ACQUIRE and REVOKE. `mas.enableSpiffe=true` selects the optional Worker proxy compatibility profile. Praxis validates its caller JWT-SVID, but that identity does not authorize delegation lifecycle operations; the current proxy also omits the required workflow context. These settings are mutually exclusive. Neither profile is enabled for lifecycle authentication by default.
+The observer bearer must match the existing MAS issuer, audience, and administrator allowlist. Refresh its Secret independently of the initiating `Token_A`; the adapter rereads the mounted file. An expired observer credential prevents reliable observation and cleanup. It does not prove that a workflow stopped.
+
+`mas.delegation.enabled=true` selects the Praxis-owned adapter and PPE lifecycle profile. `mas.enableSpiffe=true` selects the optional Worker proxy compatibility profile. Praxis validates its caller JWT-SVID, but that identity does not authorize delegation lifecycle operations. These settings are mutually exclusive and disabled by default.
 
 No external installer or repeated Helm invocation is required. The setup Job is a `pre-install,pre-upgrade` hook. Its weighted prerequisites include the temporary service account, RBAC, and manifest ConfigMap. Helm waits for the Job to succeed before installing application resources. Refer to [Helm chart hooks](https://helm.sh/docs/topics/charts_hooks/) for the lifecycle and cleanup semantics.
 
 If a workload reports `ImagePullBackOff`, inspect its Pod events. A missing manifest requires a published tag. An authorization failure requires registry access through `imagePullSecrets` or a public repository. Changing the image tag does not grant registry access.
+
+## Praxis-Owned MAS Integration
+
+The opt-in delegation profile creates one MAS session and one isolated blueprint per execution. Praxis creates a run reference before submission and links the returned MAS Workflow ID afterward. MAS remains the only workflow orchestrator. The adapter calls public MAS HTTP APIs and never connects to Temporal.
+
+The MAS front door exposes the following adapter operations in this profile:
+
+- `POST /_praxis/mas/runs` with `{}` reserves a run reference.
+- `POST /_praxis/mas/runs/<reference>/submit` with `{"inputs": {...}}` starts that run once.
+- `GET /_praxis/mas/runs/<reference>` reads its lifecycle status.
+- `GET /_praxis/mas/runs/<reference>/state` reads its results.
+- `POST /_praxis/mas/runs/<reference>/cancel` requests cancellation.
+
+The adapter checks ownership on public run operations. Clients retain the reserved reference if a submission response is lost; they must not submit graph work again to recover a timeout. The current initiating-credential profile supports ACME when its MAS bearer is also its RHBK `Token_A`. A separate Console bridge handoff remains an integration dependency.
+
+Only these operations and the exact `/api/health/` and `/api/mas/api/health/` paths pass the public ingress guard. Direct MAS session, blueprint, administrator, and UI paths return HTTP 403 in this profile. The default compatibility profile retains its existing MAS front door. This restriction prevents direct resubmission from replacing a managed session's execution association and prevents unowned result reads.
+
+The Worker proxy listens on `127.0.0.1:8090` inside the MAS Worker Pod. Per-run Agent base addresses and Agent Card interfaces use this loopback endpoint. The proxy injects its mounted Worker service key when forwarding to the adapter. The MAS container receives neither that key nor the API or observer credentials. The adapter authenticates Worker requests before looking up a reference and then supplies the existing Praxis lifecycle context.
+
+The relay forwards server-sent events incrementally and revalidates the Worker and run on each reconnect. Each server admits eight request handlers before rejecting excess requests and limits reading each incoming request to 30 seconds, including headers and body. Each transport additionally limits in-flight egress to 16 requests, each stream to 10 MiB and five minutes, upstream idle time to 20 seconds, and downstream socket waits to 30 seconds. Clients drive reconnection and can supply Last-Event-ID. The demo cards still advertise streaming=false; local transport tests do not establish live MAS streaming acceptance. HTTP readiness supplies backpressure under saturation; TCP liveness checks avoid restarting a healthy process and losing its active run registry.
+
+Network policies restrict the MAS API Service to Praxis and the adapter, and restrict the adapter Service to Praxis and MAS Worker Pods. The API adapter uses one replica with `Recreate` updates because its run registry is process-local. Restart survival is outside this initial profile. Observation uses eight workers; the 10,000-record capacity bounds retained run records, not cleanup latency. Slow MAS responses or a large pending queue can delay revocation. This demo does not promise a maximum cleanup time.
+
+The profile's configuration does not establish live acceptance. The reviewed MAS baseline can mark a completed non-streaming Agent response as unsuccessful, and live deployment acceptance still requires credential and cleanup evidence. Keep these gates separate from chart and local routing checks.
 
 ## Existing Services and Selection
 
@@ -69,9 +95,13 @@ The hook reuses existing caller, database, and administrator Secrets. Generated 
 
 The post-install realm bootstrap creates the dedicated realm, clients, scopes, and ACME test caller. It records the release identity and configuration fingerprint in realm attributes. Repeated installation checks these markers. It refuses an unowned realm or changed configuration rather than overwriting it. It does not reconcile manual realm changes or rotate an existing caller password.
 
-The ACME federated client and acceptance job use the internal RHBK realm independently of `mas.identity.issuerUri`, which configures the MAS API's caller-token issuer. Set `mas.test.apiAudience` to override the audience on the ACME access token, or `mas.test.clientAssertionAudience` to override the SPIFFE JWT client-assertion audience. The current MAS validator accepts one issuer. Run ACME acceptance in a profile configured for the internal RHBK issuer; a simultaneous external Console issuer flow has not been demonstrated. Do not assume the baseline supports both issuers. The acceptance job expects successful results from the configured `mas.test.expectedAgentAUid` and `mas.test.expectedAgentBUid` nodes; both default to `agent_a` and `agent_b` from the demo blueprint and must be changed for another blueprint.
+The ACME federated client and acceptance job use the internal RHBK realm independently of `mas.identity.issuerUri`, which configures the MAS API's caller-token issuer. Set `mas.test.apiAudience` to override the audience on the ACME access token, or `mas.test.clientAssertionAudience` to override the SPIFFE JWT client-assertion audience. The current MAS validator accepts one issuer. Run ACME acceptance in a profile configured for the internal RHBK issuer; a simultaneous external Console issuer flow has not been demonstrated. Do not assume the baseline supports both issuers. The delegated acceptance job uses `mas.delegation.agentAUid` and `mas.delegation.agentBUid`. The compatibility profile uses `mas.test.expectedAgentAUid` and `mas.test.expectedAgentBUid`. Both profiles default to `agent_a` and `agent_b` from the demo blueprint; configure the UIDs of the selected blueprint.
 
-The MAS ACME caller uses a client-credentials grant authenticated with its SPIFFE JWT assertion. Historical password-grant evidence does not verify renewability of this service-account credential.
+The MAS ACME caller uses a client-credentials grant authenticated with its SPIFFE JWT assertion. In the delegation profile, bootstrap sets `client_credentials.use_refresh_token=true` on this client. This compatibility setting creates a persistent service-account session, which the requester's existing `SAME_SESSION` renewable exchange requires. The default compatibility profile does not set this attribute. The adapter does not retain the ACME client's initial refresh token; Praxis establishes and retains its own renewable credential through the existing exchange.
+
+The selected RHBK build must support this persistent-session setting. The upstream implementation marks it as a compatibility option; do not infer support in another server version from this chart. Realm-wide refresh-token revocation settings remain unchanged. Any replacement token returned by refresh must replace the stored credential for the next acquisition.
+
+Bootstrap refuses a changed realm configuration fingerprint and separately verifies the existing ACME client's attributes. Enabling the delegation profile against an existing ACME client without this setting fails its attribute check. Bootstrap does not migrate or overwrite that client. Apply an explicitly reviewed migration, or use a fresh isolated test realm. No live realm migration is performed by local chart verification.
 
 Use a release name of at most 40 characters. The managed workload registration uses identities of this form:
 
@@ -98,7 +128,34 @@ After installation, run the functional acceptance Job:
 helm test workflow --namespace workflow-delegation --logs --timeout 15m
 ```
 
-The ACME acceptance Job submits through MAS with its caller `Authorization` bearer and supplies its internal RHBK access token in `X-Delegation-Subject-Token`. This header is unused scaffolding, not an established handoff contract. The pinned MAS baseline does not parse or forward this header and does not implement the Praxis delegation lifecycle. The acceptance Job does not verify Praxis INITIATE, ACQUIRE, target token claims, refresh-token rotation, or REVOKE. MAS source changes and image rebuilds are outside the integration scope. SPIKE-06 in the [implementation plan](../../docs/IMPLEMENTATION.md) records the tested public-interface limits; DEC-14 tracks the unresolved correlation/lifecycle contract. Direct Temporal access is excluded. The proposed delegation environment variables are also unused by the baseline; rendering them does not enable delegation.
+The ACME acceptance Job sets `MAS_DELEGATION_ENABLED=true` in the delegation profile. Its adapter-aware caller reserves a run, submits through the public wrapper, reads owner-bound results, and requires cleanup plus successful results from both Agents. It uses `mas.delegation.blueprintId` and the adapter node UIDs; a second `mas.test.blueprintId` setting is unnecessary. Publish a Praxis-owned ACME app image with this caller support before live acceptance. The compatibility profile keeps the direct MAS session test. Do not treat that result as delegation acceptance. `X-Delegation-Subject-Token` is not consumed by unchanged MAS. The adapter supplies initiating authorization directly to Praxis; MAS source changes and image rebuilds remain outside scope. Refer to the [implementation plan](../../docs/IMPLEMENTATION.md) for current lifecycle, credential, and Console acceptance evidence.
+
+### Verify Execution After the Initiating Token Expires
+
+Use an isolated ACME test release with the internal issuer, compatible persistent-session client setting, PPE credentials, current observer credential, reviewed blueprint, and published Praxis-owned acceptance image already configured. Keep the existing Console release separate. Set the test deadline longer than the initial RHBK token lifetime plus workflow startup and execution time.
+
+The `mas.worker.replicas` value pauses or resumes MAS execution without changing its source or connecting Praxis to Temporal. It defaults to one. On the configured test release, pause the Worker before starting the acceptance Job:
+
+```sh
+helm upgrade workflow-acme charts/workflow-delegation --namespace workflow-delegation-acme --reuse-values --set mas.worker.replicas=0 --set mas.test.enabled=true --set mas.test.requirePostExpiryTokens=true --wait
+helm test workflow-acme --namespace workflow-delegation-acme --logs --timeout 15m
+```
+
+In another terminal, inspect the Job while `helm test` waits:
+
+```sh
+oc logs job/workflow-acme-acme-agent --namespace workflow-delegation-acme
+```
+
+The caller records `praxis_initiating_authorization` with the run reference and selected RHBK token claims, including `issued_at` and `expires_at`, without the raw token. Wait for `praxis_run_observed` to report `RUNNING` with the MAS Workflow ID, then wait until at least two seconds after the recorded initiating-token expiry. Resume the Worker from the second terminal:
+
+```sh
+helm upgrade workflow-acme charts/workflow-delegation --namespace workflow-delegation-acme --reuse-values --set mas.worker.replicas=1 --wait
+```
+
+Retain the run reference, MAS session and Workflow ID, initiating-token expiry, both Agents' token claims and task results, and final revocation evidence. The `mas.test.requirePostExpiryTokens=true` setting makes the managed caller require both Agents' token `iat` values to be after the initiating-token expiry. It also verifies both returned Agents' identities, issuer, original authorization subject, target audience, scope, completion state, workload identity, and token validity at validation time. Result-read authentication can renew separately; that renewal must not create another delegation. Confirm one INITIATE and no repeated bridge grant for that execution, and verify later acquisition is denied after REVOKE.
+
+The reviewed MAS result-reporting defect still prevents successful-Agent acceptance. A workflow reaching `COMPLETED`, successful transport, or this documented procedure does not establish that acceptance passed. If the test stops early, restore the Worker replica count and retain the adapter for unresolved-run observation and cleanup. Set mas.test.requirePostExpiryTokens=false again before running an ordinary immediate-start test. No live expiry test is claimed by local chart verification.
 
 For offline linting and explicit infrastructure configuration, set `discovery.enabled=false` and supply endpoints, trust settings, Secrets, and component enablement values manually. This mode preserves direct Helm resource management and requires the applicable CRDs to exist before installation.
 

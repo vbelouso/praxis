@@ -93,6 +93,8 @@ spec:
             {{- if ne $role "praxis" }}
             - name: APP_ROLE
               value: {{ $role }}
+            - name: MAS_DELEGATION_ENABLED
+              value: {{ $root.Values.mas.delegation.enabled | quote }}
             {{- $prefix := upper (replace "-" "_" $role) }}
             - name: {{ $prefix }}_OAUTH_ISSUER
               value: {{ include "wd.issuer" $root | quote }}

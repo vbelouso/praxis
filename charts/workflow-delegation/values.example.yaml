@@ -13,6 +13,14 @@ mas:
   # matching API and Worker fields and have the configured `mas_` prefix.
   delegation:
     enabled: true
+    # Existing resolved blueprint with the configured Agent A/B node UIDs.
+    blueprintId: existing-agent-workflow
+    agentAUid: agent_a
+    agentBUid: agent_b
+    # Provision and refresh a MAS-accepted admin bearer independently of Token_A.
+    observerCredentials:
+      secretName: mas-observer-bearer
+      secretKey: bearer
     identityNamespace: mas
     apiPrincipal: mas-api
     workerPrincipal: mas-worker
@@ -31,6 +39,7 @@ mas:
   # Set blueprintId to an existing MAS workflow that invokes Agent A and Agent B.
   test:
     enabled: false
+    requirePostExpiryTokens: false
     blueprintId: ""
     # Must match the Agent A and Agent B node UIDs in the selected blueprint.
     expectedAgentAUid: agent_a

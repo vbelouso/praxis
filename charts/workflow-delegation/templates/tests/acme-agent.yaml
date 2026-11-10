@@ -3,6 +3,7 @@
 {{- $acmeIssuer := include "wd.issuer" . -}}
 {{- $acmeAssertionAudience := default $acmeIssuer .Values.mas.test.clientAssertionAudience -}}
 {{- $masExpectedSpiffeID := printf "spiffe://%s/ns/%s/sa/%s-acme-agent" .Values.spiffe.trustDomain .Release.Namespace (include "wd.name" .) -}}
+{{- $masPraxisSpiffeID := printf "spiffe://%s/ns/%s/sa/%s-praxis" .Values.spiffe.trustDomain .Release.Namespace (include "wd.name" .) -}}
 {{- if and .Values.application.enabled $masAcmeTest }}
 apiVersion: batch/v1
 kind: Job
@@ -67,12 +68,22 @@ spec:
               value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
             - name: MAS_PUBLIC_URL
               value: {{ printf "https://%s" (include "wd.masHost" .) | quote }}
+            - name: MAS_DELEGATION_ENABLED
+              value: {{ .Values.mas.delegation.enabled | quote }}
+            - name: MAS_REQUIRE_POST_EXPIRY_TOKENS
+              value: {{ .Values.mas.test.requirePostExpiryTokens | quote }}
+            - name: MAS_EXPECTED_PRAXIS_SPIFFE_ID
+              value: {{ $masPraxisSpiffeID | quote }}
+            - name: MAS_EXPECTED_AGENT_A_AUDIENCE
+              value: agent-a
+            - name: MAS_EXPECTED_AGENT_B_AUDIENCE
+              value: agent-b
             - name: MAS_BLUEPRINT_ID
-              value: {{ .Values.mas.test.blueprintId | quote }}
+              value: {{ ternary .Values.mas.delegation.blueprintId .Values.mas.test.blueprintId .Values.mas.delegation.enabled | quote }}
             - name: MAS_EXPECTED_AGENT_A_UID
-              value: {{ .Values.mas.test.expectedAgentAUid | quote }}
+              value: {{ ternary .Values.mas.delegation.agentAUid .Values.mas.test.expectedAgentAUid .Values.mas.delegation.enabled | quote }}
             - name: MAS_EXPECTED_AGENT_B_UID
-              value: {{ .Values.mas.test.expectedAgentBUid | quote }}
+              value: {{ ternary .Values.mas.delegation.agentBUid .Values.mas.test.expectedAgentBUid .Values.mas.delegation.enabled | quote }}
             - name: MAS_WORKFLOW_TIMEOUT_SECONDS
               value: {{ sub .Values.test.timeoutSeconds 30 | quote }}
             - name: MAS_SSO_ISSUER

@@ -1,0 +1,200 @@
+{{- include "wd.discover" . -}}
+{{- if and .Values.application.enabled .Values.mas.enabled .Values.mas.delegation.enabled }}
+{{- $name := include "wd.name" . -}}
+{{- if eq .Values.mas.delegation.agentAUid .Values.mas.delegation.agentBUid -}}
+{{- fail "mas.delegation.agentAUid and agentBUid must identify different nodes" -}}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-mas-delegation
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-mas-delegation-code
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+data:
+  {{- (.Files.Glob "files/mas_delegation/*.py").AsConfig | nindent 2 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-mas-delegation
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # The initial adapter has process-local run records.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-delegation
+  template:
+    metadata:
+      labels:
+        {{- include "wd.labels" . | nindent 8 }}
+        app.kubernetes.io/component: mas-delegation
+      annotations:
+        checksum/code: {{ (.Files.Glob "files/mas_delegation/*.py").AsConfig | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}-mas-delegation
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: mas-delegation
+          image: {{ .Values.mas.delegation.adapterImage | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          command: [python3, -m, mas_delegation.server]
+          env:
+            - name: MAS_DELEGATION_MODE
+              value: api
+            - name: LISTEN_ADDR
+              value: "0.0.0.0:8091"
+            - name: PYTHONPATH
+              value: /opt/praxis-integration
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: MAS_URL
+              value: {{ printf "http://%s-mas-api.%s.svc:8081" $name .Release.Namespace | quote }}
+            - name: PRAXIS_URL
+              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
+            - name: MAS_WORKER_BASE_URL
+              value: "http://127.0.0.1:8090"
+            - name: MAS_SOURCE_BLUEPRINT_ID
+              value: {{ .Values.mas.delegation.blueprintId | quote }}
+            - name: MAS_AGENT_A_UID
+              value: {{ .Values.mas.delegation.agentAUid | quote }}
+            - name: MAS_AGENT_B_UID
+              value: {{ .Values.mas.delegation.agentBUid | quote }}
+            - name: MAS_API_KEY_FILE
+              value: /etc/mas-delegation/credentials/api-key
+            - name: MAS_WORKER_KEY_FILE
+              value: /etc/mas-delegation/credentials/worker-key
+            - name: MAS_OBSERVER_BEARER_FILE
+              value: /etc/mas-delegation/observer/bearer
+          ports:
+            - name: http
+              containerPort: 8091
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+          volumeMounts:
+            - name: code
+              mountPath: /opt/praxis-integration/mas_delegation
+              readOnly: true
+            - name: credentials
+              mountPath: /etc/mas-delegation/credentials
+              readOnly: true
+            - name: observer
+              mountPath: /etc/mas-delegation/observer
+              readOnly: true
+      volumes:
+        - name: code
+          configMap:
+            name: {{ $name }}-mas-delegation-code
+            defaultMode: 0444
+        - name: credentials
+          secret:
+            secretName: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
+            items:
+              - key: {{ .Values.mas.delegation.serviceKeys.apiKey | quote }}
+                path: api-key
+              - key: {{ .Values.mas.delegation.serviceKeys.workerKey | quote }}
+                path: worker-key
+        - name: observer
+          secret:
+            secretName: {{ .Values.mas.delegation.observerCredentials.secretName | quote }}
+            items:
+              - key: {{ .Values.mas.delegation.observerCredentials.secretKey | quote }}
+                path: bearer
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-mas-delegation
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: mas-delegation
+  ports:
+    - name: http
+      port: 8091
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-mas-api
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: praxis
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: mas-delegation
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-mas-delegation
+  labels:
+    {{- include "wd.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: mas-delegation
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: praxis
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+              app.kubernetes.io/component: mas-worker
+      ports:
+        - protocol: TCP
+          port: 8091
+{{- end }}

@@ -34,6 +34,9 @@ data:
         }
       }],
       "attributes": {
+        {{- if .Values.mas.delegation.enabled }}
+        "client_credentials.use_refresh_token": "true",
+        {{- end }}
         "access.token.lifespan": "{{ .Values.caller.accessTokenLifetimeSeconds }}",
         "jwt.credential.issuer": "spiffe",
         "jwt.credential.sub": "spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ include "wd.name" . }}-acme-agent"

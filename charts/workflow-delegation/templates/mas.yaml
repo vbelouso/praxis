@@ -275,17 +275,6 @@ spec:
               value: serve
             - name: PORT
               value: "8081"
-            {{- if .Values.mas.delegation.enabled }}
-            - name: PRAXIS_DELEGATION_ENABLED
-              value: "true"
-            - name: PRAXIS_DELEGATION_BASE_URL
-              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
-            - name: PRAXIS_DELEGATION_SERVICE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
-                  key: {{ .Values.mas.delegation.serviceKeys.apiKey | quote }}
-            {{- end }}
             - name: GUNICORN_WORKERS
               value: {{ .Values.mas.api.gunicornWorkers | quote }}
             - name: GUNICORN_THREADS
@@ -383,7 +372,7 @@ metadata:
   labels:
     {{- include "wd.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.mas.worker.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}
@@ -393,6 +382,10 @@ spec:
       labels:
         {{- include "wd.labels" . | nindent 8 }}
         app.kubernetes.io/component: mas-worker
+      {{- if .Values.mas.delegation.enabled }}
+      annotations:
+        checksum/delegation-code: {{ (.Files.Glob "files/mas_delegation/*.py").AsConfig | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ $name }}-mas-worker
       {{- with .Values.imagePullSecrets }}
@@ -406,17 +399,6 @@ spec:
           env:
             - name: ROLE
               value: temporal-worker
-            {{- if .Values.mas.delegation.enabled }}
-            - name: PRAXIS_DELEGATION_ENABLED
-              value: "true"
-            - name: PRAXIS_DELEGATION_BASE_URL
-              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
-            - name: PRAXIS_DELEGATION_SERVICE_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
-                  key: {{ .Values.mas.delegation.serviceKeys.workerKey | quote }}
-            {{- end }}
             - name: WORKER_THREADS
               value: {{ .Values.mas.worker.threads | quote }}
             - name: MONGODB_URI
@@ -469,6 +451,45 @@ spec:
           volumeMounts:
             - name: shared-storage
               mountPath: /app/shared
+        {{- if .Values.mas.delegation.enabled }}
+        - name: mas-delegation-proxy
+          image: {{ .Values.mas.delegation.adapterImage | quote }}
+          imagePullPolicy: {{ .Values.mas.imagePullPolicy }}
+          command: [python3, -m, mas_delegation.server]
+          env:
+            - name: MAS_DELEGATION_MODE
+              value: worker
+            - name: LISTEN_ADDR
+              value: "127.0.0.1:8090"
+            - name: PYTHONPATH
+              value: /opt/praxis-integration
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: MAS_ADAPTER_URL
+              value: {{ printf "http://%s-mas-delegation.%s.svc:8091" $name .Release.Namespace | quote }}
+            - name: MAS_WORKER_KEY_FILE
+              value: /etc/mas-delegation/credentials/worker-key
+          readinessProbe:
+            exec:
+              command: [python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=3).close()"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: [python3, -c, "import socket; socket.create_connection(('127.0.0.1', 8090), timeout=3).close()"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "wd.security" . | nindent 12 }}
+          volumeMounts:
+            - name: mas-delegation-code
+              mountPath: /opt/praxis-integration/mas_delegation
+              readOnly: true
+            - name: mas-worker-key
+              mountPath: /etc/mas-delegation/credentials
+              readOnly: true
+        {{- end }}
         {{- if .Values.mas.enableSpiffe }}
         - name: mas-spiffe-proxy
           image: {{ .Values.images.app | quote }}
@@ -515,6 +536,18 @@ spec:
       volumes:
         - name: shared-storage
           emptyDir: {}
+        {{- if .Values.mas.delegation.enabled }}
+        - name: mas-delegation-code
+          configMap:
+            name: {{ $name }}-mas-delegation-code
+            defaultMode: 0444
+        - name: mas-worker-key
+          secret:
+            secretName: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
+            items:
+              - key: {{ .Values.mas.delegation.serviceKeys.workerKey | quote }}
+                path: worker-key
+        {{- end }}
         {{- if .Values.mas.enableSpiffe }}
         {{- include "wd.spiffeVolume" . | nindent 8 }}
         {{- end }}

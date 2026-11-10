@@ -58,8 +58,7 @@ fn trace(role: &str, event: &str, fields: Value) {
 
 /// Report whether this run may record raw bearer values in its trace.
 ///
-/// Off by default. The PoC enables it only for live acceptance runs, whose
-/// evidence directory is git-ignored and whose tokens expire in minutes.
+/// Off by default. Managed delegation disables this legacy debug feature.
 fn capture_tokens() -> bool {
     env::var("E2E_CAPTURE_TOKENS").is_ok_and(|value| value == "true")
 }
@@ -78,16 +77,31 @@ fn decode_claims(token: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Describe one token for the trace: always its claims, optionally its value.
-///
-/// The `jti` claim inside `claims` correlates the same token across hops
-/// without disclosing it, so a redacted trace is still auditable.
+/// Describe one token for compatibility traces, optionally including its value.
 fn token_record(token: &str) -> Value {
     let mut record = json!({ "claims": decode_claims(token) });
     if capture_tokens() {
         record["raw"] = json!(token);
     }
     record
+}
+
+/// Select the claims used by managed Agent evidence and the managed acceptance
+/// caller. Compatibility debug traces continue to use `token_record` instead.
+fn selected_token_claims(token: &str) -> Value {
+    let claims = decode_claims(token);
+    selected_claims(&claims)
+}
+
+fn selected_claims(claims: &Value) -> Value {
+    json!({
+        "iss": claims.get("iss"),
+        "sub": claims.get("sub"),
+        "aud": claims.get("aud"),
+        "scope": claims.get("scope"),
+        "iat": claims.get("iat"),
+        "exp": claims.get("exp"),
+    })
 }
 
 #[derive(Clone)]
@@ -107,6 +121,7 @@ struct AgentConfig {
     required_scope: String,
     workload_jwt_svid_audience: String,
     expected_caller_spiffe_id: String,
+    delegation_enabled: bool,
     verifier: JwtVerifier,
 }
 
@@ -125,10 +140,24 @@ struct MasAcmeContext<'a> {
     assertion_audience: &'a str,
     expected_spiffe_id: &'a str,
     blueprint_id: &'a str,
+    delegation_enabled: bool,
     expected_agent_uids: &'a BTreeSet<String>,
+    managed_evidence: Option<ManagedMasEvidenceConfig>,
     workflow_timeout_seconds: u64,
     access_token: &'a mut Zeroizing<String>,
     token_expires_at: &'a mut tokio::time::Instant,
+}
+
+struct ExpectedMasAgent {
+    uid: String,
+    name: &'static str,
+    audience: String,
+}
+
+struct ManagedMasEvidenceConfig {
+    agents: [ExpectedMasAgent; 2],
+    praxis_spiffe_id: String,
+    require_post_expiry_tokens: bool,
 }
 
 #[derive(Deserialize)]
@@ -639,10 +668,34 @@ async fn run_mas_acme_agent() -> Result<(), String> {
     let blueprint_id = required_env("MAS_BLUEPRINT_ID")?;
     let expected_agent_a_uid = required_env("MAS_EXPECTED_AGENT_A_UID")?;
     let expected_agent_b_uid = required_env("MAS_EXPECTED_AGENT_B_UID")?;
-    let expected_agent_uids = BTreeSet::from([expected_agent_a_uid, expected_agent_b_uid]);
+    let expected_agent_uids = BTreeSet::from([expected_agent_a_uid.clone(), expected_agent_b_uid.clone()]);
     if expected_agent_uids.len() != 2 {
         return Err("expected Agent A and Agent B UIDs must be distinct".to_owned());
     }
+    let delegation_enabled = env::var("MAS_DELEGATION_ENABLED").as_deref() == Ok("true");
+    let managed_evidence = if delegation_enabled {
+        Some(ManagedMasEvidenceConfig {
+            agents: [
+                ExpectedMasAgent {
+                    uid: expected_agent_a_uid,
+                    name: "agent-a",
+                    audience: required_env("MAS_EXPECTED_AGENT_A_AUDIENCE")?,
+                },
+                ExpectedMasAgent {
+                    uid: expected_agent_b_uid,
+                    name: "agent-b",
+                    audience: required_env("MAS_EXPECTED_AGENT_B_AUDIENCE")?,
+                },
+            ],
+            praxis_spiffe_id: required_env("MAS_EXPECTED_PRAXIS_SPIFFE_ID")?,
+            require_post_expiry_tokens: parse_optional_bool(
+                "MAS_REQUIRE_POST_EXPIRY_TOKENS",
+                env::var("MAS_REQUIRE_POST_EXPIRY_TOKENS").ok().as_deref(),
+            )?,
+        })
+    } else {
+        None
+    };
     let workflow_timeout_seconds = required_positive_seconds("MAS_WORKFLOW_TIMEOUT_SECONDS")?;
     let client = Client::builder()
         .https_only(true)
@@ -672,7 +725,9 @@ async fn run_mas_acme_agent() -> Result<(), String> {
         assertion_audience: &assertion_audience,
         expected_spiffe_id: &expected_spiffe_id,
         blueprint_id: &blueprint_id,
+        delegation_enabled,
         expected_agent_uids: &expected_agent_uids,
+        managed_evidence,
         workflow_timeout_seconds,
         access_token: &mut access_token,
         token_expires_at: &mut token_expires_at,
@@ -694,6 +749,9 @@ async fn run_mas_acme_agent() -> Result<(), String> {
 }
 
 async fn run_mas_acceptance_session(context: &mut MasAcmeContext<'_>) -> Result<(String, String, Value), String> {
+    if context.delegation_enabled {
+        return run_managed_mas_acceptance(context).await;
+    }
     context.refresh_workload_token_if_needed().await?;
     let create_response = context
         .client
@@ -724,7 +782,6 @@ async fn run_mas_acceptance_session(context: &mut MasAcmeContext<'_>) -> Result<
             .client
             .post(format!("{}/api/sessions/user.session.submit", context.mas_url))
             .bearer_auth(context.access_token.as_str())
-            .header("X-Delegation-Subject-Token", context.access_token.as_str())
             .json(&json!({
                 "sessionId": session_id,
             "inputs": {
@@ -808,38 +865,7 @@ async fn run_mas_acceptance_session(context: &mut MasAcmeContext<'_>) -> Result<
         if !state.is_object() {
             return Err("MAS session state response was not an object".to_owned());
         }
-        let observability = state.get("turn_observability").and_then(Value::as_object);
-        let delegation_count = observability
-            .and_then(|value| value.get("delegation_dispatches"))
-            .map(json_collection_len)
-            .unwrap_or_default();
-        let agent_response_count = observability
-            .and_then(|value| value.get("sub_agent_responses"))
-            .map(json_collection_len)
-            .unwrap_or_default();
-        let successful_agent_uids = mas_state_successful_agent_uids(&state);
-        let successful_dispatch_uids = mas_state_successful_dispatch_uids(&state);
-        let agent_results_successful = mas_state_has_expected_agent_results(&state, context.expected_agent_uids);
-        let agent_failure_recorded = mas_state_contains_agent_failure(&state);
-        if delegation_count < 2
-            || agent_response_count < 2
-            || !agent_results_successful
-            || agent_failure_recorded
-        {
-            return Err(format!(
-                "MAS workflow did not produce successful responses from the expected Agents (expected_agents={:?}, dispatches={delegation_count}, responses={agent_response_count}, successful_agents={successful_agent_uids:?}, successful_dispatches={successful_dispatch_uids:?}, failure_recorded={agent_failure_recorded})",
-                context.expected_agent_uids
-            ));
-        }
-        trace(
-            "mas-acme-agent",
-            "mas_agent_results",
-            json!({
-                "successful_agent_uids": successful_agent_uids,
-                "successful_dispatch_uids": successful_dispatch_uids,
-                "expected_agent_uids": context.expected_agent_uids,
-            }),
-        );
+        verify_mas_agent_state(&state, context.expected_agent_uids)?;
         Ok((workflow_id.to_owned(), state))
     }
     .await;
@@ -858,6 +884,333 @@ async fn run_mas_acceptance_session(context: &mut MasAcmeContext<'_>) -> Result<
         eprintln!("ACME_MAS_SESSION_CLEANUP_SKIPPED error={cleanup_error}");
     }
     Ok((session_id, workflow_id, state))
+}
+
+const MANAGED_MAS_ROOT: &str = "/_praxis/mas/runs";
+
+fn managed_run_id(record: &Value) -> Result<&str, String> {
+    record
+        .get("execution_id")
+        .and_then(Value::as_str)
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| "Praxis did not return a valid execution reference".to_owned())
+}
+
+fn managed_run_completed(record: &Value) -> Result<bool, String> {
+    if record.get("phase").and_then(Value::as_str) != Some("REVOKED") {
+        return Ok(false);
+    }
+    if record.get("outcome").and_then(Value::as_str) != Some("COMPLETED") {
+        return Err("Praxis run ended without a successful MAS outcome".to_owned());
+    }
+    if record.get("cleanup_pending").and_then(Value::as_bool) != Some(false) {
+        return Err("Praxis run still has pending revocation".to_owned());
+    }
+    Ok(true)
+}
+
+async fn run_managed_mas_acceptance(context: &mut MasAcmeContext<'_>) -> Result<(String, String, Value), String> {
+    context.refresh_workload_token_if_needed().await?;
+    let reserve = context
+        .client
+        .post(format!("{}{MANAGED_MAS_ROOT}", context.mas_url))
+        .bearer_auth(context.access_token.as_str())
+        .json(&json!({}))
+        .send()
+        .await
+        .map_err(|_| "Praxis run reservation failed".to_owned())?;
+    if reserve.status() != StatusCode::CREATED {
+        return Err(format!("Praxis run reservation returned HTTP {}", reserve.status()));
+    }
+    let reservation: Value = reserve
+        .json()
+        .await
+        .map_err(|_| "Praxis reservation response was malformed".to_owned())?;
+    let execution_id = managed_run_id(&reservation)?.to_owned();
+    let run_url = format!("{}{MANAGED_MAS_ROOT}/{execution_id}", context.mas_url);
+    println!("ACME_PRAXIS_RUN_RESERVED execution_id={execution_id}");
+    context.refresh_workload_token_if_needed().await?;
+    // Preserve the original submission authorization independently of any
+    // refreshed bearer used later to read the owner-checked result.
+    let claims = selected_token_claims(context.access_token.as_str());
+    trace(
+        "mas-acme-agent",
+        "praxis_initiating_authorization",
+        json!({
+            "execution_id": execution_id,
+            "issuer": claims.get("iss"),
+            "subject": claims.get("sub"),
+            "audience": claims.get("aud"),
+            "scope": claims.get("scope"),
+            "issued_at": claims.get("iat"),
+            "expires_at": claims.get("exp"),
+        }),
+    );
+    // Exactly one submit attempt. A lost response is reconciled by reading the
+    // already known run; it must never cause another MAS graph submission.
+    let submitted = context.client.post(format!("{run_url}/submit"))
+        .bearer_auth(context.access_token.as_str())
+        .json(&json!({"inputs":{"user_prompt":"Ask Agent A and Agent B to independently report that they can execute one workflow step through Praxis, then summarize both results."}}))
+        .send().await;
+    if let Ok(response) = submitted
+        && response.status() != StatusCode::ACCEPTED
+    {
+        return Err(format!("Praxis run submission returned HTTP {}", response.status()));
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(context.workflow_timeout_seconds);
+    let mut previous_phase = None::<String>;
+    let completed = loop {
+        if tokio::time::Instant::now() >= deadline {
+            // The adapter continues observation and cleanup independently; a
+            // caller timeout must not revoke a possibly running execution.
+            return Err("Praxis run did not finish before the ACME deadline".to_owned());
+        }
+        sleep(Duration::from_secs(2)).await;
+        context.refresh_workload_token_if_needed().await?;
+        let response = context
+            .client
+            .get(&run_url)
+            .bearer_auth(context.access_token.as_str())
+            .send()
+            .await
+            .map_err(|_| "Praxis run status request failed".to_owned())?;
+        if response.status() != StatusCode::OK {
+            return Err(format!("Praxis run status returned HTTP {}", response.status()));
+        }
+        let record: Value = response
+            .json()
+            .await
+            .map_err(|_| "Praxis run status response was malformed".to_owned())?;
+        if managed_run_id(&record)? != execution_id {
+            return Err("Praxis run status changed the execution reference".to_owned());
+        }
+        let phase = record.get("phase").and_then(Value::as_str);
+        if phase != previous_phase.as_deref() {
+            trace(
+                "mas-acme-agent",
+                "praxis_run_observed",
+                json!({
+                    "execution_id": execution_id,
+                    "phase": phase,
+                    "mas_session_id": record.get("mas_session_id"),
+                    "mas_workflow_id": record.get("mas_workflow_id"),
+                    "outcome": record.get("outcome"),
+                }),
+            );
+            previous_phase = phase.map(str::to_owned);
+        }
+        if managed_run_completed(&record)? {
+            break record;
+        }
+    };
+    let session_id = completed
+        .get("mas_session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "Completed Praxis run omitted its MAS session".to_owned())?
+        .to_owned();
+    let workflow_id = completed
+        .get("mas_workflow_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "Completed Praxis run omitted its MAS workflow".to_owned())?
+        .to_owned();
+    context.refresh_workload_token_if_needed().await?;
+    let response = context
+        .client
+        .get(format!("{run_url}/state"))
+        .bearer_auth(context.access_token.as_str())
+        .send()
+        .await
+        .map_err(|_| "Praxis run result request failed".to_owned())?;
+    if response.status() != StatusCode::OK {
+        return Err(format!("Praxis run result returned HTTP {}", response.status()));
+    }
+    let state: Value = response
+        .json()
+        .await
+        .map_err(|_| "Praxis run result was malformed".to_owned())?;
+    if state.pointer("/turn_observability/turn_id").and_then(Value::as_str) != Some(workflow_id.as_str()) {
+        return Err("Praxis result does not belong to the original MAS workflow".to_owned());
+    }
+    verify_mas_agent_state(&state, context.expected_agent_uids)?;
+    let evidence_config = context
+        .managed_evidence
+        .as_ref()
+        .ok_or_else(|| "Managed MAS evidence configuration is missing".to_owned())?;
+    let agent_evidence = verify_managed_mas_agent_evidence(&state, &claims, evidence_config, unix_seconds()?)?;
+    trace(
+        "mas-acme-agent",
+        "praxis_agent_evidence_verified",
+        json!({"execution_id": execution_id, "agents": agent_evidence,
+            "post_expiry_tokens_required": evidence_config.require_post_expiry_tokens}),
+    );
+    trace(
+        "mas-acme-agent",
+        "praxis_delegation_revoked",
+        json!({"execution_id":execution_id,"session_id":session_id,"workflow_id":workflow_id}),
+    );
+    // Retain the dedicated session and blueprint for MAS history and results.
+    Ok((session_id, workflow_id, state))
+}
+
+/// Check the controlled Agents' redacted evidence after MAS has independently
+/// reported successful dispatches and results. The Agents still verify token
+/// signatures; this check compares their results with the initiating identity.
+fn verify_managed_mas_agent_evidence(
+    state: &Value,
+    initial_claims: &Value,
+    config: &ManagedMasEvidenceConfig,
+    now: u64,
+) -> Result<Vec<Value>, String> {
+    let initial_issuer = initial_claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let initial_subject = initial_claims
+        .get("sub")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let initial_issued_at = initial_claims.get("iat").and_then(Value::as_u64);
+    let initial_expires_at = initial_claims.get("exp").and_then(Value::as_u64);
+    let (Some(initial_issuer), Some(initial_subject), Some(initial_issued_at), Some(initial_expires_at)) =
+        (initial_issuer, initial_subject, initial_issued_at, initial_expires_at)
+    else {
+        return Err("Initiating MAS authorization omitted required acceptance claims".to_owned());
+    };
+    if initial_issued_at >= initial_expires_at || initial_issued_at > now {
+        return Err("Initiating MAS authorization has invalid acceptance timestamps".to_owned());
+    }
+    let responses = state
+        .pointer("/turn_observability/sub_agent_responses")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Managed MAS result omitted Agent evidence".to_owned())?;
+    if responses.len() != config.agents.len() {
+        return Err("Managed MAS result must contain exactly one result per expected Agent".to_owned());
+    }
+    let mut verified = Vec::with_capacity(config.agents.len());
+    for expected in &config.agents {
+        let mut matching = responses
+            .values()
+            .filter(|response| response.get("agent_uid").and_then(Value::as_str) == Some(expected.uid.as_str()));
+        let response = matching
+            .next()
+            .ok_or_else(|| format!("Managed MAS result omitted evidence for {}", expected.uid))?;
+        if matching.next().is_some() || response.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(format!(
+                "Managed MAS result has duplicate or unsuccessful evidence for {}",
+                expected.uid
+            ));
+        }
+        let evidence: Value = response
+            .get("content")
+            .and_then(Value::as_str)
+            .and_then(|content| serde_json::from_str(content).ok())
+            .ok_or_else(|| format!("Managed MAS Agent {} returned invalid JSON evidence", expected.uid))?;
+        let claims = evidence.pointer("/delegated_token/claims").unwrap_or(&Value::Null);
+        if evidence.get("agent").and_then(Value::as_str) != Some(expected.name)
+            || evidence.get("audience").and_then(Value::as_str) != Some(expected.audience.as_str())
+            || !audiences(&claims["aud"])
+                .iter()
+                .any(|audience| audience == &expected.audience)
+            || evidence.get("caller_spiffe_id").and_then(Value::as_str) != Some(config.praxis_spiffe_id.as_str())
+        {
+            return Err(format!(
+                "Managed MAS Agent {} returned the wrong target or caller identity",
+                expected.uid
+            ));
+        }
+        if claims.get("iss").and_then(Value::as_str) != Some(initial_issuer)
+            || claims.get("sub").and_then(Value::as_str) != Some(initial_subject)
+            || evidence.get("subject").and_then(Value::as_str) != Some(initial_subject)
+        {
+            return Err(format!(
+                "Managed MAS Agent {} changed the initiating OAuth identity",
+                expected.uid
+            ));
+        }
+        if !claims
+            .get("scope")
+            .and_then(Value::as_str)
+            .is_some_and(|scope| scope.split_ascii_whitespace().any(|value| value == "agent.invoke"))
+        {
+            return Err(format!(
+                "Managed MAS Agent {} omitted the required delegated scope",
+                expected.uid
+            ));
+        }
+        let issued_at = claims.get("iat").and_then(Value::as_u64);
+        let expires_at = claims.get("exp").and_then(Value::as_u64);
+        let validated_at = evidence.get("validated_at").and_then(Value::as_u64);
+        let (Some(issued_at), Some(expires_at), Some(validated_at)) = (issued_at, expires_at, validated_at) else {
+            return Err(format!(
+                "Managed MAS Agent {} omitted token validation timestamps",
+                expected.uid
+            ));
+        };
+        if issued_at > validated_at
+            || validated_at >= expires_at
+            || validated_at < initial_issued_at
+            || validated_at > now
+            || evidence.get("expires_at").and_then(Value::as_u64) != Some(expires_at)
+            || (config.require_post_expiry_tokens && issued_at <= initial_expires_at)
+        {
+            return Err(format!(
+                "Managed MAS Agent {} returned invalid token validation timestamps",
+                expected.uid
+            ));
+        }
+        if evidence.get("task_state").and_then(Value::as_str) != Some("TASK_STATE_COMPLETED")
+            || evidence.get("internal_headers_absent").and_then(Value::as_bool) != Some(true)
+            || evidence.get("authorization_header_present").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(format!(
+                "Managed MAS Agent {} did not prove completion and clean authorization headers",
+                expected.uid
+            ));
+        }
+        verified.push(json!({
+            "agent_uid": expected.uid,
+            "agent": expected.name,
+            "caller_spiffe_id": config.praxis_spiffe_id,
+            "task_state": "TASK_STATE_COMPLETED",
+            "validated_at": validated_at,
+            "delegated_token": {"claims": selected_claims(claims)},
+        }));
+    }
+    Ok(verified)
+}
+
+fn verify_mas_agent_state(state: &Value, expected_agent_uids: &BTreeSet<String>) -> Result<(), String> {
+    let observability = state.get("turn_observability").and_then(Value::as_object);
+    let delegation_count = observability
+        .and_then(|value| value.get("delegation_dispatches"))
+        .map(json_collection_len)
+        .unwrap_or_default();
+    let agent_response_count = observability
+        .and_then(|value| value.get("sub_agent_responses"))
+        .map(json_collection_len)
+        .unwrap_or_default();
+    let successful_agent_uids = mas_state_successful_agent_uids(state);
+    let successful_dispatch_uids = mas_state_successful_dispatch_uids(state);
+    let agent_results_successful = mas_state_has_expected_agent_results(state, expected_agent_uids);
+    let agent_failure_recorded = mas_state_contains_agent_failure(state);
+    if delegation_count < 2 || agent_response_count < 2 || !agent_results_successful || agent_failure_recorded {
+        return Err(format!(
+            "MAS workflow did not produce successful responses from the expected Agents (expected_agents={:?}, dispatches={delegation_count}, responses={agent_response_count}, successful_agents={successful_agent_uids:?}, successful_dispatches={successful_dispatch_uids:?}, failure_recorded={agent_failure_recorded})",
+            expected_agent_uids
+        ));
+    }
+    trace(
+        "mas-acme-agent",
+        "mas_agent_results",
+        json!({
+            "successful_agent_uids": successful_agent_uids,
+            "successful_dispatch_uids": successful_dispatch_uids,
+            "expected_agent_uids": expected_agent_uids,
+        }),
+    );
+    Ok(())
 }
 
 fn json_collection_len(value: &Value) -> usize {
@@ -1097,6 +1450,10 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
     let required_scope = env::var(format!("{prefix}_REQUIRED_SCOPE")).unwrap_or_else(|_| "agent.invoke".to_owned());
     let workload_jwt_svid_audience = required_env(&format!("{prefix}_WORKLOAD_JWT_SVID_AUDIENCE"))?;
     let expected_caller_spiffe_id = required_env(&format!("{prefix}_EXPECTED_CALLER_SPIFFE_ID"))?;
+    let delegation_enabled = parse_optional_bool(
+        "MAS_DELEGATION_ENABLED",
+        env::var("MAS_DELEGATION_ENABLED").ok().as_deref(),
+    )?;
     let jwks_url = required_https_url(&format!("{prefix}_JWKS_URL"))?;
     let verifier = JwtVerifier {
         client,
@@ -1111,6 +1468,7 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
         required_scope,
         workload_jwt_svid_audience,
         expected_caller_spiffe_id,
+        delegation_enabled,
         verifier,
     })
 }
@@ -1121,6 +1479,21 @@ fn required_env(name: &str) -> Result<String, String> {
         return Err(format!("{name} must be non-empty and have no surrounding whitespace"));
     }
     Ok(value)
+}
+
+fn parse_optional_bool(name: &str, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None | Some("false") => Ok(false),
+        Some("true") => Ok(true),
+        _ => Err(format!("{name} must be true or false")),
+    }
+}
+
+fn unix_seconds() -> Result<u64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .map_err(|_| "System time is before the Unix epoch".to_owned())
 }
 
 fn required_https_url(name: &str) -> Result<String, String> {
@@ -1191,7 +1564,30 @@ async fn send_message(
 }
 
 async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRequest) -> Result<Response, ApiError> {
-    let (caller_spiffe_id, claims, token) = authenticate_agent_request(config, &headers).await?;
+    let authenticated = authenticate_agent_request(config, &headers).await?;
+    authenticated_agent_step(config, headers, request, authenticated)
+}
+
+fn authenticated_agent_step(
+    config: &AgentConfig,
+    headers: HeaderMap,
+    request: A2aRequest,
+    authenticated: (String, Claims, Zeroizing<String>),
+) -> Result<Response, ApiError> {
+    let (caller_spiffe_id, claims, token) = authenticated;
+    let validated_at = unix_seconds().map_err(|_| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "unable to record token validation time",
+        )
+    })?;
+    let task_state = "TASK_STATE_COMPLETED".to_owned();
+    let token_evidence = if config.delegation_enabled {
+        // Managed output never honors the compatibility raw-token debug flag.
+        json!({"claims": selected_token_claims(token.as_str())})
+    } else {
+        token_record(token.as_str())
+    };
     let internal_headers_absent = [
         WORKFLOW_HEADER,
         SESSION_HEADER,
@@ -1228,7 +1624,8 @@ async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRe
                 WORKFLOW_HEADER, SESSION_HEADER, TARGETS_HEADER, SCOPE_HEADER, SUBJECT_TOKEN_HEADER
             ],
             "received_headers": headers.keys().map(|name| name.as_str()).collect::<Vec<_>>(),
-            "delegated_token": token_record(token.as_str()),
+            "validated_at": validated_at,
+            "delegated_token": token_evidence,
         }),
     );
     let evidence = json!({
@@ -1239,7 +1636,9 @@ async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRe
         "subject": claims.sub,
         "internal_headers_absent": internal_headers_absent,
         "authorization_header_present": headers.contains_key(header::AUTHORIZATION),
-        "delegated_token": token_record(token.as_str())
+        "task_state": task_state,
+        "validated_at": validated_at,
+        "delegated_token": token_evidence
     });
     let evidence_text = serde_json::to_string(&evidence)
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "unable to form result"))?;
@@ -1247,7 +1646,7 @@ async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRe
         id: Uuid::new_v4().to_string(),
         context_id: message_id,
         status: A2aTaskStatus {
-            state: "TASK_STATE_COMPLETED".to_owned(),
+            state: task_state,
             message: None,
         },
         artifacts: Some(vec![A2aArtifact {
@@ -1471,6 +1870,343 @@ fn json_response(status: StatusCode, content_type: &str, body: Value) -> Respons
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn managed_evidence_fixture() -> (ManagedMasEvidenceConfig, Value, Value) {
+        // Reverse lexical UID order to catch accidental sorted-set A/B mapping.
+        let config = ManagedMasEvidenceConfig {
+            agents: [
+                ExpectedMasAgent {
+                    uid: "z_agent_a".to_owned(),
+                    name: "agent-a",
+                    audience: "target-a".to_owned(),
+                },
+                ExpectedMasAgent {
+                    uid: "a_agent_b".to_owned(),
+                    name: "agent-b",
+                    audience: "target-b".to_owned(),
+                },
+            ],
+            praxis_spiffe_id: "spiffe://example.org/praxis".to_owned(),
+            require_post_expiry_tokens: false,
+        };
+        let initial = json!({"iss": "https://issuer.test", "sub": "original-acme", "iat": 800, "exp": 900});
+        let mut responses = serde_json::Map::new();
+        let mut dispatches = serde_json::Map::new();
+        for (index, expected) in config.agents.iter().enumerate() {
+            let evidence = json!({
+                "agent": expected.name, "audience": expected.audience,
+                "subject": "original-acme", "expires_at": 1100,
+                "caller_spiffe_id": config.praxis_spiffe_id,
+                "internal_headers_absent": true, "authorization_header_present": true,
+                "task_state": "TASK_STATE_COMPLETED", "validated_at": 950,
+                "delegated_token": {"claims": {
+                    "iss": "https://issuer.test", "sub": "original-acme", "aud": [expected.audience],
+                    "scope": "openid agent.invoke", "iat": 920, "exp": 1100,
+                }},
+            });
+            let task_id = format!("task-{index}");
+            responses.insert(
+                task_id.clone(),
+                json!({"agent_uid": expected.uid, "success": true, "content": evidence.to_string()}),
+            );
+            dispatches.insert(task_id, json!({"target_agent_uid": expected.uid, "success": true}));
+        }
+        let state =
+            json!({"turn_observability": {"sub_agent_responses": responses, "delegation_dispatches": dispatches}});
+        (config, initial, state)
+    }
+
+    fn change_agent_evidence(state: &mut Value, index: usize, change: impl FnOnce(&mut Value)) {
+        let response = &mut state["turn_observability"]["sub_agent_responses"][format!("task-{index}")];
+        let mut evidence: Value = serde_json::from_str(response["content"].as_str().unwrap()).unwrap();
+        change(&mut evidence);
+        response["content"] = json!(evidence.to_string());
+    }
+
+    #[test]
+    fn managed_acceptance_checks_actual_agent_json_with_original_submission_claims() {
+        let (mut config, initial, state) = managed_evidence_fixture();
+        let uids = config.agents.iter().map(|agent| agent.uid.clone()).collect();
+        verify_mas_agent_state(&state, &uids).unwrap();
+        let verified = verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).unwrap();
+        assert_eq!(verified.len(), 2);
+        assert_eq!(verified[0]["agent_uid"], "z_agent_a");
+        assert_eq!(verified[0]["agent"], "agent-a");
+        config.require_post_expiry_tokens = true;
+        verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).unwrap();
+        // Validate at Agent verification time, not at a later result read.
+        verify_managed_mas_agent_evidence(&state, &initial, &config, 1200).unwrap();
+        let refreshed_reader_claims =
+            json!({"iss":"https://issuer.test","sub":"refreshed-reader","iat":960,"exp":1300});
+        assert!(verify_managed_mas_agent_evidence(&state, &refreshed_reader_claims, &config, 1000).is_err());
+    }
+
+    #[test]
+    fn managed_acceptance_rejects_incorrect_target_claims_timestamps_and_completion() {
+        let cases = [
+            ("/agent", json!("agent-b")),
+            ("/audience", json!("target-b")),
+            ("/subject", json!("different-subject")),
+            ("/caller_spiffe_id", json!("spiffe://example.org/other")),
+            ("/delegated_token/claims/iss", json!("https://wrong-issuer.test")),
+            ("/delegated_token/claims/sub", json!("different-subject")),
+            ("/delegated_token/claims/aud", json!(["wrong-target"])),
+            ("/delegated_token/claims/aud", json!(null)),
+            ("/delegated_token/claims/scope", json!("agent.invoke.other")),
+            ("/delegated_token/claims/scope", json!(null)),
+            ("/delegated_token/claims/iat", json!(951)),
+            ("/delegated_token/claims/iat", json!(null)),
+            ("/delegated_token/claims/exp", json!(950)),
+            ("/delegated_token/claims/exp", json!(null)),
+            ("/expires_at", json!(1099)),
+            ("/validated_at", json!(799)),
+            ("/validated_at", json!(1001)),
+            ("/validated_at", json!(null)),
+            ("/task_state", json!("TASK_STATE_WORKING")),
+            ("/task_state", json!(null)),
+            ("/internal_headers_absent", json!(false)),
+            ("/authorization_header_present", json!(false)),
+        ];
+        for (path, value) in cases {
+            for index in 0..2 {
+                let (config, initial, mut state) = managed_evidence_fixture();
+                // Wrong Agent/outer audience values must differ for either target.
+                let value = if matches!(path, "/agent" | "/audience") {
+                    json!("wrong-target")
+                } else {
+                    value.clone()
+                };
+                change_agent_evidence(&mut state, index, |evidence| {
+                    *evidence.pointer_mut(path).unwrap() = value
+                });
+                assert!(
+                    verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).is_err(),
+                    "accepted {path} for Agent {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn managed_acceptance_rejects_missing_duplicate_malformed_and_unsuccessful_results() {
+        for failure in [
+            "missing",
+            "duplicate",
+            "malformed",
+            "unsuccessful",
+            "wrong-uid",
+            "raw-token-only",
+        ] {
+            let (config, initial, mut state) = managed_evidence_fixture();
+            let responses = state["turn_observability"]["sub_agent_responses"]
+                .as_object_mut()
+                .unwrap();
+            match failure {
+                "missing" => {
+                    responses.remove("task-1");
+                },
+                "duplicate" => {
+                    responses.insert("task-1".to_owned(), responses["task-0"].clone());
+                },
+                "malformed" => {
+                    responses.get_mut("task-0").unwrap()["content"] = json!("Agent A succeeded.");
+                },
+                "unsuccessful" => {
+                    responses.get_mut("task-0").unwrap()["success"] = json!(false);
+                },
+                "wrong-uid" => {
+                    responses.get_mut("task-0").unwrap()["agent_uid"] = json!("other");
+                },
+                "raw-token-only" => change_agent_evidence(&mut state, 0, |evidence| {
+                    evidence["delegated_token"] = json!({"raw":"must-not-be-used"})
+                }),
+                _ => unreachable!(),
+            }
+            assert!(
+                verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).is_err(),
+                "accepted {failure}"
+            );
+        }
+        let (config, _, mut state) = managed_evidence_fixture();
+        state["turn_observability"]["sub_agent_responses"]["task-0"]["success"] = json!(false);
+        let uids = config.agents.iter().map(|agent| agent.uid.clone()).collect();
+        assert!(
+            verify_mas_agent_state(&state, &uids).is_err(),
+            "baseline MAS success=false must still fail acceptance"
+        );
+    }
+
+    #[test]
+    fn post_expiry_acceptance_requires_both_target_tokens_issued_after_original_expiry() {
+        for index in 0..2 {
+            for issued_at in [890, 900] {
+                let (mut config, initial, mut state) = managed_evidence_fixture();
+                change_agent_evidence(&mut state, index, |evidence| {
+                    evidence["delegated_token"]["claims"]["iat"] = json!(issued_at)
+                });
+                verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).unwrap();
+                config.require_post_expiry_tokens = true;
+                assert!(verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).is_err());
+            }
+        }
+        assert!(!parse_optional_bool("flag", None).unwrap());
+        assert!(!parse_optional_bool("flag", Some("false")).unwrap());
+        assert!(parse_optional_bool("flag", Some("true")).unwrap());
+        assert!(parse_optional_bool("flag", Some("yes")).is_err());
+    }
+
+    #[test]
+    fn managed_evidence_contains_only_selected_claims_and_never_raw_credentials() {
+        use base64::Engine as _;
+        let claims = json!({"iss":"issuer","sub":"subject","aud":"target","scope":"agent.invoke","iat":1,"exp":2,
+            "email":"private@example.org","raw":"secret","arbitrary":"private"});
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        let selected = selected_token_claims(&format!("header.{encoded}.signature-secret"));
+        assert_eq!(selected.as_object().unwrap().len(), 6);
+        assert_eq!(selected["sub"], "subject");
+        assert!(!selected.to_string().contains("private"));
+        assert!(!selected.to_string().contains("secret"));
+        let (config, initial, mut state) = managed_evidence_fixture();
+        change_agent_evidence(&mut state, 0, |evidence| {
+            evidence["delegated_token"]["raw"] = json!("secret");
+            evidence["delegated_token"]["claims"]["email"] = json!("private@example.org");
+        });
+        let verified = verify_managed_mas_agent_evidence(&state, &initial, &config, 1000).unwrap();
+        assert!(!json!(verified).to_string().contains("secret"));
+        assert!(!json!(verified).to_string().contains("private"));
+    }
+
+    #[tokio::test]
+    async fn agent_outputs_and_traces_redact_managed_evidence_and_preserve_compatibility_capture() {
+        use base64::Engine as _;
+
+        const CHILD_MODE: &str = "PRAXIS_TEST_AGENT_EVIDENCE_MODE";
+        const TEST: &str = "tests::agent_outputs_and_traces_redact_managed_evidence_and_preserve_compatibility_capture";
+        let Ok(mode) = env::var(CHILD_MODE) else {
+            // Each child changes only its own environment, including the legacy
+            // raw-capture flag. Filter exactly this test and set the marker to
+            // avoid recursion and concurrent process-global env mutation.
+            for mode in ["true", "false"] {
+                let output = std::process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD_MODE, mode)
+                    .env("E2E_CAPTURE_TOKENS", "true")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "Agent evidence child failed: {} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let stdout = String::from_utf8(output.stdout).unwrap();
+                let traces: Vec<Value> = stdout
+                    .lines()
+                    .filter_map(|line| line.split_once("POC_TRACE="))
+                    .map(|(_, encoded)| serde_json::from_str(encoded).unwrap())
+                    .collect();
+                assert_eq!(traces.len(), 1);
+                assert_eq!(traces[0]["event"], "delegated_request_accepted");
+                let token = &traces[0]["data"]["delegated_token"];
+                if mode == "true" {
+                    assert_eq!(token.as_object().unwrap().len(), 1);
+                    assert_eq!(token["claims"].as_object().unwrap().len(), 6);
+                    assert!(!stdout.contains("private@example.org"));
+                    assert!(!stdout.contains("private-extra"));
+                    assert!(!stdout.contains("signature-secret"));
+                } else {
+                    assert_eq!(token["claims"]["email"], "private@example.org");
+                    assert_eq!(token["claims"]["arbitrary"], "private-extra");
+                    assert!(token["raw"].as_str().unwrap().ends_with(".signature-secret"));
+                }
+            }
+            return;
+        };
+
+        let delegation_enabled = parse_optional_bool("MAS_DELEGATION_ENABLED", Some(&mode)).unwrap();
+        let claims = json!({
+            "iss":"https://issuer.test", "sub":"acme", "aud":"agent-a", "scope":"agent.invoke",
+            "iat":1, "exp":4102444800_u64, "email":"private@example.org", "arbitrary":"private-extra", "raw":"private-extra"
+        });
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        let token = format!("header.{encoded}.signature-secret");
+        let config = AgentConfig {
+            name: "agent-a".to_owned(),
+            audience: "agent-a".to_owned(),
+            issuer: "https://issuer.test".to_owned(),
+            required_scope: "agent.invoke".to_owned(),
+            workload_jwt_svid_audience: "agent-a".to_owned(),
+            expected_caller_spiffe_id: "spiffe://example.org/praxis".to_owned(),
+            delegation_enabled,
+            verifier: JwtVerifier {
+                client: Client::new(),
+                issuer: "https://issuer.test".to_owned(),
+                audience: "agent-a".to_owned(),
+                jwks_url: "https://issuer.invalid/jwks".to_owned(),
+            },
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
+        );
+        // Exercise the actual post-auth production response/trace path with
+        // synthetic verified credentials. JWT/SVID verification is not under
+        // test here, and no identity-provider calls are needed.
+        let response = authenticated_agent_step(
+            &config,
+            headers,
+            A2aRequest {
+                message: A2aMessage {
+                    message_id: Some("fixture-message".to_owned()),
+                    parts: vec![A2aPart {
+                        text: Some("Execute".to_owned()),
+                    }],
+                },
+            },
+            (
+                config.expected_caller_spiffe_id.clone(),
+                serde_json::from_value(claims.clone()).unwrap(),
+                Zeroizing::new(token.clone()),
+            ),
+        )
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1_048_576).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        let evidence: Value = serde_json::from_str(
+            body.pointer("/task/artifacts/0/parts/0/text")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(evidence["task_state"], body["task"]["status"]["state"]);
+        assert!(evidence["validated_at"].as_u64().unwrap() > 0);
+        if delegation_enabled {
+            assert_eq!(evidence["delegated_token"], json!({"claims":selected_claims(&claims)}));
+            assert!(!evidence.to_string().contains("private"));
+            assert!(!evidence.to_string().contains("signature-secret"));
+        } else {
+            assert_eq!(evidence["delegated_token"], json!({"claims":claims,"raw":token}));
+        }
+    }
+
+    #[test]
+    fn managed_acceptance_requires_confirmed_cleanup_and_original_run_identity() {
+        assert!(
+            !managed_run_completed(&json!({"phase":"TERMINAL","outcome":"COMPLETED","cleanup_pending":true})).unwrap()
+        );
+        assert!(
+            managed_run_completed(&json!({"phase":"REVOKED","outcome":"COMPLETED","cleanup_pending":false})).unwrap()
+        );
+        assert!(managed_run_completed(&json!({"phase":"REVOKED","outcome":"FAILED","cleanup_pending":false})).is_err());
+        assert!(
+            managed_run_completed(&json!({"phase":"REVOKED","outcome":"COMPLETED","cleanup_pending":true})).is_err()
+        );
+        assert!(managed_run_id(&json!({"execution_id":"../../other-run"})).is_err());
+        assert!(managed_run_id(&json!({"execution_id":"f47ac10b58cc4372a5670e02b2c3d479"})).is_ok());
+    }
 
     #[test]
     fn mas_agent_response_check_rejects_failed_dispatches() {

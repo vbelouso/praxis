@@ -97,13 +97,37 @@ filter_chains:
   - name: mas-ingress
     filters:
       - filter: access_log
+      {{- if .Values.mas.delegation.enabled }}
+      # The adapter owns private session reads and mutations. Only its public
+      # run API and exact health endpoints bypass this deny rule.
+      - filter: static_response
+        status: 403
+        body: "Use the Praxis per-run API for managed MAS executions."
+        conditions:
+          - unless:
+              path_prefix: "/_praxis/mas/runs"
+          - unless:
+              path: "/api/health/"
+          - unless:
+              path: "/api/mas/api/health/"
+      {{- end }}
       - filter: router
         routes:
+          {{- if .Values.mas.delegation.enabled }}
+          - path_prefix: "/_praxis/mas/runs"
+            cluster: mas-delegation
+          {{- end }}
           - path_prefix: "/"
             cluster: mas-api
 
       - filter: load_balancer
         clusters:
+          {{- if .Values.mas.delegation.enabled }}
+          - name: mas-delegation
+            endpoints:
+              - "{{ include "wd.name" . }}-mas-delegation.{{ .Release.Namespace }}.svc:8091"
+            read_timeout_ms: 30000
+          {{- end }}
           - name: mas-api
             endpoints:
               - "{{ include "wd.name" . }}-mas-api.{{ .Release.Namespace }}.svc:8081"

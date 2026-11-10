@@ -47,6 +47,7 @@ class AcmeIssuerChartTests(unittest.TestCase):
             "--set", "rhbk.bundleEndpoint=https://idp.example.org",
             "--set", "rhbk.bootstrap.enabled=true",
             "--set", "mas.enabled=true",
+            "--set", "mas.delegation.enabled=false",
             "--set", "mas.test.enabled=true",
             "--set", "mas.test.blueprintId=existing-agent-workflow",
             "--set", f"mas.test.expectedAgentAUid={expected_agent_a_uid}",

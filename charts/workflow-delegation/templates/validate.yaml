@@ -17,6 +17,12 @@
 {{- if and .Values.mas.delegation.enabled (not .Values.mas.enabled) -}}
 {{- fail "mas.delegation.enabled requires mas.enabled" -}}
 {{- end -}}
+{{- if and .Values.mas.delegation.enabled .Values.test.captureTokens -}}
+{{- fail "test.captureTokens must be false in the delegation profile" -}}
+{{- end -}}
+{{- if and .Values.mas.test.requirePostExpiryTokens (not .Values.mas.delegation.enabled) -}}
+{{- fail "mas.test.requirePostExpiryTokens requires the delegation profile" -}}
+{{- end -}}
 {{- $_ := required "images.praxis is required" .Values.images.praxis -}}
 {{- $_ := required "images.app is required" .Values.images.app -}}
 {{- $_ := required "spiffe.trustDomain is required" .Values.spiffe.trustDomain -}}
@@ -35,10 +41,10 @@
 {{- if and .Values.mas.enabled (empty .Values.appsDomain) (empty .Values.route.masHost) -}}
 {{- fail "set appsDomain or route.masHost when the MAS front door is enabled" -}}
 {{- end -}}
-{{- if and .Values.mas.enabled .Values.mas.test.enabled (empty .Values.mas.test.blueprintId) -}}
+{{- if and .Values.mas.enabled .Values.mas.test.enabled (not .Values.mas.delegation.enabled) (empty .Values.mas.test.blueprintId) -}}
 {{- fail "mas.test.blueprintId must identify an existing MAS workflow that invokes Agent A and Agent B" -}}
 {{- end -}}
-{{- if and .Values.mas.enabled .Values.mas.test.enabled (eq .Values.mas.test.expectedAgentAUid .Values.mas.test.expectedAgentBUid) -}}
+{{- if and .Values.mas.enabled .Values.mas.test.enabled (not .Values.mas.delegation.enabled) (eq .Values.mas.test.expectedAgentAUid .Values.mas.test.expectedAgentBUid) -}}
 {{- fail "mas.test.expectedAgentAUid and mas.test.expectedAgentBUid must be distinct" -}}
 {{- end -}}
 {{- if .Values.rhbk.bootstrap.enabled -}}

@@ -8,28 +8,26 @@ The setup hook waited for dependencies before application installation.
 Provisioned infrastructure and generated Secrets remain after helm uninstall.
 {{- end }}
 {{- if .Values.application.enabled }}
-Set mas.test.enabled=true and set mas.test.blueprintId to an existing MAS workflow that invokes both Agents. Then run the ACME acceptance test:
+{{- if .Values.mas.delegation.enabled }}
+The dedicated-session adapter profile is enabled. Set mas.test.enabled=true to run the ACME caller through its owner-checked reserve, submit, status, and result endpoints:
   helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --filter name=workflow-acme-agent --logs --timeout 15m
-The ACME workload uses its SPIFFE identity to create a session, submit the request through the Praxis MAS front door, wait for MAS workflow completion, and retrieve the results.
-The test checks that MAS recorded responses from both Agents. It keeps the completed session when MAS denies the caller permission to delete it.
-The Console path through this route has already been validated; use the retained evidence unless a relevant change requires a regression check.
-
-{{- if and .Values.mas.enabled .Values.mas.identity.issuerUri }}
-MAS API uses external SSO: {{ .Values.mas.identity.issuerUri }}
-Use this issuer for the Console use case.
-The ACME test always obtains tokens from internal RHBK. When RHBK bootstrap is enabled, it provisions the ACME federated client in that realm regardless of `mas.identity.issuerUri`.
-For autonomous ACME validation with MAS's current single-issuer validator, set `mas.identity.issuerUri` to an empty string and enable `rhbk.bootstrap.enabled` and `mas.test.enabled`.
-Set `mas.test.blueprintId` to an existing MAS workflow that invokes both Agents.
-This configures MAS to accept the internal RHBK token and creates or verifies the `acme-agent-workload` client for:
-  spiffe://{{ .Values.spiffe.trustDomain }}/ns/{{ .Release.Namespace }}/sa/{{ include "wd.name" . }}-acme-agent
-The JWT-SVID audience defaults to the internal RHBK issuer. Set `mas.test.clientAssertionAudience` only when the realm uses a different accepted audience. Set `mas.test.apiAudience` only when MAS expects a non-default audience on the ACME access token.
-After the ACME test, restore the Console issuer and set `mas.test.enabled` to `false`.
+The source blueprint is mas.delegation.blueprintId. Raw public MAS APIs are denied in this profile; each run receives a separate MAS session and inline Agent configuration.
+The adapter needs a current MAS-accepted administrator bearer for blueprint management and observation. Renew that mounted credential independently; the initial caller token is not an observation credential.
+The ACME federated client uses persistent service-account sessions for the existing renewable exchange. Bootstrap rejects an existing client with conflicting attributes instead of changing it. Use an explicitly migrated client or a fresh test realm.
+The caller requires revocation plus successful results from both expected Agents. The reviewed MAS image has a separate Agent-result success defect; a completed workflow alone cannot pass acceptance.
+{{- else }}
+Set mas.test.enabled=true and mas.test.blueprintId to an existing MAS workflow that invokes both Agents. Then run:
+  helm test {{ .Release.Name }} --namespace {{ .Release.Namespace }} --filter name=workflow-acme-agent --logs --timeout 15m
+The compatibility caller submits through the Praxis MAS front door and requires successful results from both expected Agents. This profile does not implement the delegation lifecycle.
 {{- end }}
 
-The ACME test presents its SPIFFE JWT-SVID as the client assertion in a `client_credentials` request to the configured issuer.
-The test then submits a session through the Praxis MAS front door with that access token.
-`mas.enableSpiffe` configures the separate worker-to-Agent path. MAS does not currently provide the trusted workflow and session context Praxis requires for delegated Agent calls.
-`mas.delegation.enabled` configures PPE identities for lifecycle operations. This profile is mutually exclusive with `mas.enableSpiffe`; the worker SVID authenticates the compatibility proxy but grants no lifecycle permission.
+MAS validates one configured token issuer. ACME obtains its access token from internal RHBK through a SPIFFE-authenticated client-credentials grant. Use an aligned ACME test profile; do not switch an existing Console deployment's issuer implicitly.
+{{- if and .Values.mas.enabled .Values.mas.identity.issuerUri }}
+This profile configures MAS issuer: {{ .Values.mas.identity.issuerUri }}
+Internal RHBK ACME provisioning does not prove that this configured issuer accepts its token.
+{{- end }}
+The default compatibility profile retains the previously validated Console route. External Console adoption of the new delegation wrapper remains a separate acceptance requirement.
+`mas.enableSpiffe` selects the optional SVID compatibility proxy. It is mutually exclusive with `mas.delegation.enabled`, which uses separate Praxis API and Worker service credentials.
 
 This integration environment uses restart-destructive session stores.
 Uninstalling the release does not delete the RHBK realm or supplied Secrets.
