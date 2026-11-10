@@ -2,6 +2,8 @@
 
 The chart installs the OpenShift workflow delegation demo with one Helm command. It discovers existing RHBK and SPIFFE services, provisions missing dependencies, and waits for them before deploying Praxis, MAS as the workflow orchestrator, both Agents, and the ACME-to-MAS acceptance caller. There is no separate Rust Orchestrator deployment.
 
+The chart pins MAS to the reviewed baseline image digest. That baseline does not implement the proposed Praxis delegation lifecycle or the `X-Delegation-Subject-Token` submit header. This Praxis repository does not change MAS source code. Praxis integrates through public MAS HTTP and A2A interfaces; it does not query or connect to Temporal.
+
 Praxis uses restart-destructive in-memory delegation stores in this demo. A newly provisioned RHBK instance and PostgreSQL database each use one replica. These settings validate the lifecycle and do not provide production high availability.
 
 ## Requirements
@@ -67,9 +69,9 @@ The hook reuses existing caller, database, and administrator Secrets. Generated 
 
 The post-install realm bootstrap creates the dedicated realm, clients, scopes, and ACME test caller. It records the release identity and configuration fingerprint in realm attributes. Repeated installation checks these markers. It refuses an unowned realm or changed configuration rather than overwriting it. It does not reconcile manual realm changes or rotate an existing caller password.
 
-The ACME federated client and acceptance job use the internal RHBK realm independently of `mas.identity.issuerUri`, which configures the MAS API's caller-token issuer. Set `mas.test.apiAudience` to override the audience on the ACME access token, or `mas.test.clientAssertionAudience` to override the SPIFFE JWT client-assertion audience. The current MAS validator accepts one issuer, so run ACME acceptance with the internal RHBK issuer selected unless MAS is configured to accept both Console and RHBK issuers. The acceptance job expects successful results from the configured `mas.test.expectedAgentAUid` and `mas.test.expectedAgentBUid` nodes; both default to `agent_a` and `agent_b` from the demo blueprint and must be changed for another blueprint.
+The ACME federated client and acceptance job use the internal RHBK realm independently of `mas.identity.issuerUri`, which configures the MAS API's caller-token issuer. Set `mas.test.apiAudience` to override the audience on the ACME access token, or `mas.test.clientAssertionAudience` to override the SPIFFE JWT client-assertion audience. The current MAS validator accepts one issuer. Run ACME acceptance in a profile configured for the internal RHBK issuer; a simultaneous external Console issuer flow has not been demonstrated. Do not assume the baseline supports both issuers. The acceptance job expects successful results from the configured `mas.test.expectedAgentAUid` and `mas.test.expectedAgentBUid` nodes; both default to `agent_a` and `agent_b` from the demo blueprint and must be changed for another blueprint.
 
-The ACME caller uses a password grant only inside this isolated demo realm to obtain the initiating token. Production initiating credentials come from the application's authentication flow.
+The MAS ACME caller uses a client-credentials grant authenticated with its SPIFFE JWT assertion. Historical password-grant evidence does not verify renewability of this service-account credential.
 
 Use a release name of at most 40 characters. The managed workload registration uses identities of this form:
 
@@ -96,7 +98,7 @@ After installation, run the functional acceptance Job:
 helm test workflow --namespace workflow-delegation --logs --timeout 15m
 ```
 
-The ACME acceptance Job submits through MAS with its caller `Authorization` bearer and supplies its internal RHBK access token in `X-Delegation-Subject-Token`. This is a proposed submit-header contract. The current MAS baseline does not parse or forward this header and does not implement the Praxis delegation lifecycle. The chart still uses a mutable MAS image, and the acceptance Job does not verify Praxis INITIATE, ACQUIRE, target token claims, refresh-token rotation, or REVOKE. MAS changes and an immutable implementation image are required before the deployment can exercise the lifecycle. The external Console caller must also adopt the header contract.
+The ACME acceptance Job submits through MAS with its caller `Authorization` bearer and supplies its internal RHBK access token in `X-Delegation-Subject-Token`. This header is unused scaffolding, not an established handoff contract. The pinned MAS baseline does not parse or forward this header and does not implement the Praxis delegation lifecycle. The acceptance Job does not verify Praxis INITIATE, ACQUIRE, target token claims, refresh-token rotation, or REVOKE. MAS source changes and image rebuilds are outside the integration scope. SPIKE-06 in the [implementation plan](../../docs/IMPLEMENTATION.md) records the tested public-interface limits; DEC-14 tracks the unresolved correlation/lifecycle contract. Direct Temporal access is excluded. The proposed delegation environment variables are also unused by the baseline; rendering them does not enable delegation.
 
 For offline linting and explicit infrastructure configuration, set `discovery.enabled=false` and supply endpoints, trust settings, Secrets, and component enablement values manually. This mode preserves direct Helm resource management and requires the applicable CRDs to exist before installation.
 

@@ -10,6 +10,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL_ISSUER = "https://sso.stage.redhat.com/auth/realms/redhat-external"
 INTERNAL_ISSUER = "https://keycloak.example.org/realms/workflow-delegation"
+MAS_BASELINE_IMAGE = (
+    "quay.io/redhat-services-prod/mas-tenant/mas-api@sha256:"
+    "9c628fa3cb0d857e8c6e0541f83f9f90fcd9a01bd689b73c8807687dc710d85b"
+)
 
 
 @unittest.skipUnless(shutil.which("helm"), "Helm is required to render the chart")
@@ -113,6 +117,10 @@ class AcmeIssuerChartTests(unittest.TestCase):
             acme_job,
             r'name: MAS_EXPECTED_AGENT_B_UID\s+value: "workflow_agent_beta"',
         )
+
+    def test_mas_api_and_worker_use_the_reviewed_immutable_image(self):
+        image = f'image: "{MAS_BASELINE_IMAGE}"'
+        self.assertEqual(self.mas.count(image), 2)
 
     def test_chart_rejects_duplicate_expected_agent_uids(self):
         with self.assertRaises(subprocess.CalledProcessError):

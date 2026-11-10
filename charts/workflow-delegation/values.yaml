@@ -72,7 +72,8 @@ mas:
   enableSpiffe: false
   imagePullPolicy: Always
   images:
-    api: quay.io/redhat-services-prod/mas-tenant/mas-api:latest
+    # Reviewed MAS baseline; this image does not include delegation changes.
+    api: quay.io/redhat-services-prod/mas-tenant/mas-api@sha256:9c628fa3cb0d857e8c6e0541f83f9f90fcd9a01bd689b73c8807687dc710d85b
     mongo:
       registry: quay.io/mongodb
       repository: mongodb-community-server
