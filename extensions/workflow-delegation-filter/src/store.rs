@@ -26,10 +26,12 @@ pub enum StoreError {
 /// Persistent session metadata storage boundary.
 #[async_trait]
 pub trait DelegationStore: Send + Sync {
-    /// Create a session and reject duplicate identifiers.
+    /// Create a session and reject duplicate identifiers or workflow IDs.
     async fn create(&self, session: &DelegationSession) -> Result<(), StoreError>;
     /// Load a session by its opaque identifier.
     async fn get(&self, id: &DelegationSessionId) -> Result<Option<DelegationSession>, StoreError>;
+    /// Load a session by its execution-scoped workflow identifier.
+    async fn get_by_workflow_id(&self, workflow_id: &str) -> Result<Option<DelegationSession>, StoreError>;
     /// Replace a stored session.
     async fn update(&self, session: &DelegationSession) -> Result<(), StoreError>;
     /// Delete a stored session.
@@ -43,15 +45,24 @@ pub trait CredentialStore: Send + Sync {
     async fn put(&self, credential: Secret) -> Result<SecretRef, StoreError>;
     /// Read a short-lived working copy of a stored credential.
     async fn get(&self, reference: &SecretRef) -> Result<Secret, StoreError>;
-    /// Delete a renewable credential.
+    /// Delete a renewable credential; deleting an absent reference succeeds.
     async fn delete(&self, reference: &SecretRef) -> Result<(), StoreError>;
 }
 
 /// Test-only in-memory session store; all contents are lost on restart.
 #[derive(Default)]
 pub struct InMemoryDelegationStore {
+    /// Session metadata and execution index protected by one lock.
+    sessions: RwLock<InMemorySessionState>,
+}
+
+/// Session maps that are updated atomically for execution-scoped lookup.
+#[derive(Default)]
+struct InMemorySessionState {
     /// Session metadata indexed by opaque session identifier.
-    sessions: RwLock<HashMap<DelegationSessionId, DelegationSession>>,
+    sessions: HashMap<DelegationSessionId, DelegationSession>,
+    /// Opaque session IDs indexed by workflow identifier.
+    workflow_index: HashMap<String, DelegationSessionId>,
 }
 
 impl InMemoryDelegationStore {
@@ -65,30 +76,48 @@ impl InMemoryDelegationStore {
 impl DelegationStore for InMemoryDelegationStore {
     async fn create(&self, session: &DelegationSession) -> Result<(), StoreError> {
         let mut sessions = self.sessions.write().await;
-        if sessions.contains_key(&session.id) {
+        if sessions.sessions.contains_key(&session.id) || sessions.workflow_index.contains_key(&session.workflow_id) {
             return Err(StoreError::SessionExists);
         }
-        sessions.insert(session.id.clone(), session.clone());
+        sessions
+            .workflow_index
+            .insert(session.workflow_id.clone(), session.id.clone());
+        sessions.sessions.insert(session.id.clone(), session.clone());
         drop(sessions);
         Ok(())
     }
 
     async fn get(&self, id: &DelegationSessionId) -> Result<Option<DelegationSession>, StoreError> {
-        Ok(self.sessions.read().await.get(id).cloned())
+        Ok(self.sessions.read().await.sessions.get(id).cloned())
+    }
+
+    async fn get_by_workflow_id(&self, workflow_id: &str) -> Result<Option<DelegationSession>, StoreError> {
+        let sessions = self.sessions.read().await;
+        Ok(sessions
+            .workflow_index
+            .get(workflow_id)
+            .and_then(|id| sessions.sessions.get(id))
+            .cloned())
     }
 
     async fn update(&self, session: &DelegationSession) -> Result<(), StoreError> {
         let mut sessions = self.sessions.write().await;
-        if !sessions.contains_key(&session.id) {
+        if !sessions.sessions.contains_key(&session.id)
+            || sessions.workflow_index.get(&session.workflow_id) != Some(&session.id)
+        {
             return Err(StoreError::Operation);
         }
-        sessions.insert(session.id.clone(), session.clone());
+        sessions.sessions.insert(session.id.clone(), session.clone());
         drop(sessions);
         Ok(())
     }
 
     async fn delete(&self, id: &DelegationSessionId) -> Result<(), StoreError> {
-        self.sessions.write().await.remove(id);
+        let mut sessions = self.sessions.write().await;
+        if let Some(session) = sessions.sessions.remove(id) {
+            sessions.workflow_index.remove(&session.workflow_id);
+        }
+        drop(sessions);
         Ok(())
     }
 }

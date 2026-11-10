@@ -2,9 +2,6 @@
 {{- if .Values.application.enabled }}
 {{- $root := . -}}
 {{- $roles := list "praxis" "agent-a" "agent-b" "acme-agent" -}}
-{{- if .Values.demo.rustOrchestrator.enabled -}}
-{{- $roles = append $roles "orchestrator" -}}
-{{- end -}}
 {{- range $role := $roles }}
 ---
 apiVersion: v1
@@ -66,8 +63,6 @@ spec:
             - name: WORKLOAD_CHECK_AUDIENCE
               {{- if eq $role "praxis" }}
               value: {{ $root.Values.spiffe.audience | quote }}
-              {{- else if eq $role "orchestrator" }}
-              value: workflow-orchestrator
               {{- else }}
               value: {{ $role | quote }}
               {{- end }}
@@ -90,17 +85,12 @@ spec:
             - name: mas
               containerPort: 8081
             {{- end }}
-          {{- if eq $role "orchestrator" }}
-          envFrom:
-            - configMapRef:
-                name: {{ include "wd.name" $root }}-orchestrator
-          {{- end }}
           env:
             - name: E2E_CAPTURE_TOKENS
               value: {{ $root.Values.test.captureTokens | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
-            {{- if and (ne $role "praxis") (ne $role "orchestrator") }}
+            {{- if ne $role "praxis" }}
             - name: APP_ROLE
               value: {{ $role }}
             {{- $prefix := upper (replace "-" "_" $role) }}
@@ -124,6 +114,11 @@ spec:
             {{- if eq $role "praxis" }}
             - name: config
               mountPath: /etc/praxis
+              readOnly: true
+            {{- end }}
+            {{- if and (eq $role "praxis") $root.Values.mas.enabled $root.Values.mas.delegation.enabled }}
+            - name: mas-api-key-directory
+              mountPath: /etc/praxis/identity
               readOnly: true
             {{- end }}
           readinessProbe:
@@ -150,6 +145,18 @@ spec:
             items:
               - key: praxis.yaml
                 path: config.yaml
+              {{- if and $root.Values.mas.enabled $root.Values.mas.delegation.enabled }}
+              - key: ppe-api-key-policy.yaml
+                path: ppe-api-key-policy.yaml
+              {{- end }}
+        {{- if and $root.Values.mas.enabled $root.Values.mas.delegation.enabled }}
+        - name: mas-api-key-directory
+          secret:
+            secretName: {{ $root.Values.mas.delegation.identityKeyDirectory.secretName | quote }}
+            items:
+              - key: {{ $root.Values.mas.delegation.identityKeyDirectory.secretKey | quote }}
+                path: keys.yaml
+        {{- end }}
         {{- end }}
 ---
 apiVersion: v1
@@ -171,7 +178,7 @@ spec:
       port: 8081
       targetPort: mas
     {{- end }}
-{{- if or (eq $role "praxis") (eq $role "orchestrator") }}
+{{- if eq $role "praxis" }}
 ---
 apiVersion: route.openshift.io/v1
 kind: Route
@@ -180,7 +187,7 @@ metadata:
   labels:
     {{- include "wd.labels" $root | nindent 4 }}
 spec:
-  host: {{ ternary (include "wd.praxisHost" $root) (include "wd.orchestratorHost" $root) (eq $role "praxis") | quote }}
+  host: {{ include "wd.praxisHost" $root | quote }}
   to:
     kind: Service
     name: {{ include "wd.name" $root }}-{{ $role }}

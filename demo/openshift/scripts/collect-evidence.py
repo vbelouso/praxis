@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect Helm workload logs without copying Kubernetes Secrets."""
+"""Collect MAS acceptance and workload logs without copying Kubernetes Secrets."""
 
 import argparse
 import datetime
@@ -18,7 +18,7 @@ def save(path, content):
 
 
 def main():
-    """Collect the latest successful caller and each deployment's hop log."""
+    """Collect the latest successful MAS acceptance Pod and workload logs."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", default="workflow")
     parser.add_argument("--namespace", default="workflow-delegation")
@@ -40,25 +40,22 @@ def main():
         raise SystemExit("No successful ACME acceptance Pod exists; run helm test first")
     caller = max(completed, key=lambda p: p["metadata"]["creationTimestamp"])
     traces = []
-    artifacts = {}
     since = caller["status"].get("startTime", caller["metadata"]["creationTimestamp"])
-    for role in ("praxis", "orchestrator", "agent-a", "agent-b", "acme-agent"):
-        resource = "pod/" + caller["metadata"]["name"] if role == "acme-agent" else "deployment/" + prefix + "-" + role
+    roles = ("praxis", "agent-a", "agent-b", "mas-acme-agent")
+    for role in roles:
+        resource = (
+            "pod/" + caller["metadata"]["name"]
+            if role == "mas-acme-agent"
+            else "deployment/" + prefix + "-" + role
+        )
         output = subprocess.check_output(command + ["logs", resource, "--since-time=" + since], text=True)
         save(logs / (role + ".log"), output)
         for line in output.splitlines():
             if line.startswith("POC_TRACE="):
                 traces.append(json.loads(line.removeprefix("POC_TRACE=")))
-            elif role == "acme-agent" and line.startswith("ACME_AGENT_RESULT="):
-                artifacts["result"] = json.loads(line.removeprefix("ACME_AGENT_RESULT="))
-            elif role == "acme-agent" and line.startswith("ACME_AGENT_TRACE="):
-                artifacts["trace"] = json.loads(line.removeprefix("ACME_AGENT_TRACE="))
-    if set(artifacts) != {"result", "trace"}:
-        raise SystemExit("Selected acceptance Pod logs do not contain both result and trace; no latest artifacts updated")
-    if artifacts["trace"].get("orchestrator_summary") != artifacts["result"]:
-        raise SystemExit("Caller result and trace disagree; no latest artifacts updated")
-    save(args.evidence / "latest-acme-agent-result.json", json.dumps(artifacts["result"]))
-    save(args.evidence / "latest-acme-agent-trace.json", json.dumps(artifacts["trace"]))
+    caller_log = (logs / "mas-acme-agent.log").read_text()
+    if not any(line.startswith("ACME_MAS_WORKFLOW_COMPLETED workflow_id=") for line in caller_log.splitlines()):
+        raise SystemExit("Selected acceptance Pod logs do not contain the MAS workflow completion marker")
     save(logs / "trace.json", json.dumps(sorted(traces, key=lambda event: event["ts"]), indent=2))
     print("Saved restricted evidence to " + str(args.evidence))
 

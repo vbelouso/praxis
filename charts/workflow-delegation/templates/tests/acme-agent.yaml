@@ -1,10 +1,9 @@
 {{- include "wd.discover" . -}}
 {{- $masAcmeTest := and .Values.mas.enabled .Values.mas.test.enabled -}}
-{{- $rustOrchestrator := and .Values.demo.rustOrchestrator.enabled (not $masAcmeTest) -}}
-{{- $masTestIssuer := default (include "wd.issuer" .) .Values.mas.identity.issuerUri -}}
-{{- $masTestAssertionAudience := default $masTestIssuer .Values.mas.test.clientAssertionAudience -}}
+{{- $acmeIssuer := include "wd.issuer" . -}}
+{{- $acmeAssertionAudience := default $acmeIssuer .Values.mas.test.clientAssertionAudience -}}
 {{- $masExpectedSpiffeID := printf "spiffe://%s/ns/%s/sa/%s-acme-agent" .Values.spiffe.trustDomain .Release.Namespace (include "wd.name" .) -}}
-{{- if and .Values.application.enabled (or $rustOrchestrator $masAcmeTest) }}
+{{- if and .Values.application.enabled $masAcmeTest }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -48,11 +47,7 @@ spec:
             - name: APP_ROLE
               value: workload-check
             - name: WORKLOAD_CHECK_AUDIENCE
-              {{- if $rustOrchestrator }}
-              value: workflow-orchestrator
-              {{- else }}
-              value: {{ $masTestAssertionAudience | quote }}
-              {{- end }}
+              value: {{ $acmeAssertionAudience | quote }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
           volumeMounts:
@@ -67,49 +62,25 @@ spec:
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           env:
             - name: APP_ROLE
-              {{- if $rustOrchestrator }}
-              value: acme-agent
-              {{- else }}
               value: mas-acme-agent
-              {{- end }}
-            {{- if $rustOrchestrator }}
-            - name: E2E_CAPTURE_TOKENS
-              value: {{ .Values.test.captureTokens | quote }}
-            - name: SUBJECT_OAUTH_ISSUER
-              value: {{ include "wd.issuer" . | quote }}
-            - name: SUBJECT_OAUTH_AUDIENCE
-              value: {{ .Values.rhbk.requesterClientId | quote }}
-            - name: SUBJECT_OAUTH_JWKS_URL
-              value: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" .) | quote }}
-            - name: SPIFFE_ENDPOINT_SOCKET
-              value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
-            - name: ORCHESTRATOR_PUBLIC_URL
-              value: {{ printf "https://%s" (include "wd.orchestratorHost" .) | quote }}
-            - name: E2E_SUBJECT_CLIENT_ID
-              value: {{ .Values.caller.clientId | quote }}
-            {{- range $name, $key := dict "E2E_SUBJECT_USERNAME" .Values.caller.usernameKey "E2E_SUBJECT_PASSWORD" .Values.caller.passwordKey }}
-            - name: {{ $name }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $.Values.caller.existingSecret | quote }}
-                  key: {{ $key | quote }}
-            {{- end }}
-            {{- else }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" .Values.spiffe.socketPath | quote }}
             - name: MAS_PUBLIC_URL
               value: {{ printf "https://%s" (include "wd.masHost" .) | quote }}
             - name: MAS_BLUEPRINT_ID
               value: {{ .Values.mas.test.blueprintId | quote }}
+            - name: MAS_EXPECTED_AGENT_A_UID
+              value: {{ .Values.mas.test.expectedAgentAUid | quote }}
+            - name: MAS_EXPECTED_AGENT_B_UID
+              value: {{ .Values.mas.test.expectedAgentBUid | quote }}
             - name: MAS_WORKFLOW_TIMEOUT_SECONDS
               value: {{ sub .Values.test.timeoutSeconds 30 | quote }}
             - name: MAS_SSO_ISSUER
-              value: {{ $masTestIssuer | quote }}
+              value: {{ $acmeIssuer | quote }}
             - name: MAS_CLIENT_ASSERTION_AUDIENCE
-              value: {{ $masTestAssertionAudience | quote }}
+              value: {{ $acmeAssertionAudience | quote }}
             - name: MAS_EXPECTED_SPIFFE_ID
               value: {{ $masExpectedSpiffeID | quote }}
-            {{- end }}
           volumeMounts:
             {{- include "wd.spiffeMount" . | nindent 12 }}
           resources:

@@ -53,7 +53,7 @@ pub(crate) struct RhbkAuthorizationServer {
     token_url: String,
     /// OAuth token introspection endpoint.
     introspection_url: String,
-    /// Orchestrator confidential OAuth requester client identifier.
+    /// Praxis confidential OAuth requester client identifier.
     requester_client_id: String,
     /// Authentication method for the confidential requester client.
     client_authentication: RhbkClientAuthentication,
@@ -294,6 +294,14 @@ impl RhbkAuthorizationServer {
 
 #[async_trait::async_trait]
 impl AuthorizationServer for RhbkAuthorizationServer {
+    async fn inspect_subject(
+        &self,
+        client: &SubRequestClient,
+        initiating_access_token: SecretString,
+    ) -> Result<String, AuthorizationError> {
+        self.introspect_subject(client, &initiating_access_token).await
+    }
+
     #[expect(
         clippy::large_stack_frames,
         reason = "the initialization sequence composes bounded RHBK exchange futures"
@@ -488,8 +496,13 @@ mod tests {
             audience: "https://rhbk.example/realms/praxis".to_owned(),
         };
         let mut fields = vec![("grant_type", "client_credentials")];
-        append_client_authentication(&mut fields, "rh-orchestrator", &authentication, Some("jwt.svid.value"))
-            .expect("FCA form fields are valid");
+        append_client_authentication(
+            &mut fields,
+            "praxis-delegation",
+            &authentication,
+            Some("jwt.svid.value"),
+        )
+        .expect("FCA form fields are valid");
         let encoded = encode_form(&fields);
         let values: HashMap<String, String> = url::form_urlencoded::parse(encoded.as_bytes()).into_owned().collect();
         // Keycloak resolves the client from the assertion's SPIFFE subject and

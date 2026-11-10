@@ -31,8 +31,9 @@ url = { version = "2.5.8" }
 zeroize = { version = "1.9.0" }
 
 [dev-dependencies]
-praxis = { version = "0.7.4", package = "praxis-proxy", default-features = false }
+praxis = { version = "0.7.4", package = "praxis-proxy", default-features = false, features = ["policy-engine"] }
 praxis-test-utils = { path = "../../.build/praxis/tests/utils" }
+tempfile = { version = "3.27.0" }
 
 [lints.rust]
 # `coverage` is set by cargo-llvm-cov; declare it so `#[cfg(coverage)]` gates

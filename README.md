@@ -2,7 +2,7 @@
 
 Praxis Workflow Delegation is a production extension for long-running workflow authorization. Praxis manages Workflow Delegation Sessions, uses Red Hat build of Keycloak (RHBK) for OAuth authorization, and injects short-lived credentials for downstream Agents.
 
-The extension provides INITIATE, ACQUIRE, and REVOKE operations. An initiating access token establishes renewable authorization. Later requests can continue after that token expires, subject to the authorization server's renewable credential policy.
+The extension provides INITIATE, RECOVER, ACQUIRE, and REVOKE operations. An initiating access token establishes renewable authorization. Later requests can continue after that token expires, subject to the authorization server's renewable credential policy.
 
 ## Repository Components
 
@@ -26,7 +26,7 @@ Add the extension as a direct runtime dependency in the Praxis server package, `
 praxis-workflow-delegation-filter = { git = "https://github.com/vbelouso/praxis.git", rev = "<release-commit>" }
 ```
 
-Praxis reads the crate's `praxis-filters` metadata and generates the call to its exported registration function. Rebuild Praxis, then configure `workflow_delegation` in YAML after the router and before load balancing. INITIATE and REVOKE must pass through that chain.
+Praxis reads the crate's `praxis-filters` metadata and generates the call to its exported registration function. Rebuild Praxis, then configure `workflow_delegation` in YAML after the router and before load balancing. INITIATE, RECOVER, and REVOKE must pass through that chain.
 
 The extension owns its pooled authorization-server HTTP client. Registration requires no custom server-composition hook. A prebuilt executable must include the crate at build time before its YAML configuration can use the filter.
 
@@ -73,18 +73,18 @@ For a live multi-service integration run, use the [Helm installation guide](char
 
 ## Configuring and Using the Lifecycle
 
-The [example configuration](integration/workflow-delegation.yaml) requires deployment-specific RHBK URLs, target audiences, routes, TLS files, and a SPIFFE audience. Configure one RHBK client authentication method: a named secret environment variable or a SPIFFE assertion audience for Keycloak Federated Client Authentication.
+The [example configuration](integration/workflow-delegation.yaml) requires deployment-specific RHBK URLs, target audiences, routes, TLS files, and a PPE API-key policy file. Configure one RHBK client authentication method: a named secret environment variable or a SPIFFE assertion audience for Keycloak Federated Client Authentication.
 
-Register Praxis and the Orchestrator as SPIFFE workloads. Praxis must access the SPIFFE Workload API socket. The Orchestrator presents a fresh JWT-SVID with the configured audience on each operation. Use HTTPS for Praxis listeners and RHBK endpoints.
+MAS is the workflow orchestrator. Configure distinct MAS API and Worker keys in PPE so they resolve to stable principals `mas-api` and `mas-worker`. Use the API key for INITIATE and the Worker key for ACQUIRE; either configured principal can REVOKE. Praxis must access the SPIFFE Workload API socket to authenticate to downstream Agents. Use HTTPS for Praxis listeners and RHBK endpoints. Keep shell tracing disabled while handling credentials.
 
-Set `PRAXIS_URL`, `JWT_SVID`, `TOKEN_A`, and `PRAXIS_CA` to values from your deployment. Keep shell tracing disabled while handling credentials.
+Set `PRAXIS_URL`, `INITIATOR_API_KEY`, `WORKER_API_KEY`, `TOKEN_A`, and `PRAXIS_CA` from your deployment. `TOKEN_A` is the initiating RHBK access token; it is distinct from the MAS service keys. Keep shell tracing disabled while handling credentials.
 
 Create a delegation session:
 
 ```sh
 SESSION_ID=$(curl --fail --silent --show-error --cacert "$PRAXIS_CA" \
   -X POST "$PRAXIS_URL/_praxis/delegations/initiate" \
-  -H "Authorization: Bearer $JWT_SVID" \
+  -H "Authorization: Bearer $INITIATOR_API_KEY" \
   -H "x-workflow-subject-token: $TOKEN_A" \
   -H 'x-workflow-id: W123' \
   -H 'x-workflow-targets: ols-agent' \
@@ -92,25 +92,25 @@ SESSION_ID=$(curl --fail --silent --show-error --cacert "$PRAXIS_CA" \
 unset TOKEN_A
 ```
 
-After the initiating token expires, use a fresh JWT-SVID for the same SPIFFE ID to invoke the downstream Agent:
+After the initiating token expires, MAS uses its Worker key and the session context to invoke the downstream Agent:
 
 ```sh
 curl --fail --silent --show-error --cacert "$PRAXIS_CA" \
   "$PRAXIS_URL/agents/ols/run" \
-  -H "Authorization: Bearer $JWT_SVID" \
+  -H "Authorization: Bearer $WORKER_API_KEY" \
   -H 'x-workflow-id: W123' \
   -H "x-workflow-delegation-session: $SESSION_ID" \
   -H 'x-workflow-scope: agent.invoke'
 ```
 
-Praxis refreshes the renewable authorization and exchanges it for the routed target audience. Praxis injects the short-lived Bearer credential into the downstream request. The Orchestrator receives the Agent response without receiving the Agent credential.
+Praxis refreshes the renewable authorization and exchanges it for the routed target audience. Praxis injects the short-lived Bearer credential into the downstream request. MAS receives the Agent response without receiving the Agent credential.
 
 Revoke the session:
 
 ```sh
 curl --fail --silent --show-error --cacert "$PRAXIS_CA" \
   -X POST "$PRAXIS_URL/_praxis/delegations/revoke" \
-  -H "Authorization: Bearer $JWT_SVID" \
+  -H "Authorization: Bearer $WORKER_API_KEY" \
   -H 'x-workflow-id: W123' \
   -H "x-workflow-delegation-session: $SESSION_ID"
 ```
@@ -121,6 +121,6 @@ Revocation denies later ACQUIRE requests. It does not revoke target access token
 
 [Architecture Explained](ARCHITECTURE.md) describes the lifecycle, identities, trust boundaries, storage contracts, and RHBK interactions. The [extension reference](extensions/workflow-delegation-filter/README.md) documents configuration and request behavior.
 
-The extension validates workload identity through SPIFFE JWT-SVIDs. It does not use mTLS certificate metadata or `peer_identity_trust` as the workflow authorization identity. Workflow IDs correlate requests and bind session state; they do not authenticate callers. Logical scopes enforce Praxis policy and are not sent to RHBK as OAuth `scope` parameters.
+PPE API-key resolution authenticates MAS lifecycle callers. The optional MAS Worker SVID proxy profile validates a caller JWT-SVID but grants no lifecycle permission and cannot be enabled together with PPE delegation. Praxis still uses SPIFFE JWT-SVIDs for downstream Agent authentication and RHBK client federation. The filter does not use mTLS certificate metadata or `peer_identity_trust` as the workflow authorization identity. Workflow IDs correlate requests and bind session state; they do not authenticate callers. Logical scopes enforce Praxis policy and are not sent to RHBK as OAuth `scope` parameters.
 
 [PPE Delegation](docs/architecture/ppe-delegation.md) compares the Policy Engine token-exchange capability with renewable workflow sessions.

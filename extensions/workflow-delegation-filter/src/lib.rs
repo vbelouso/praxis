@@ -3,10 +3,10 @@
 
 //! In-process workflow delegation lifecycle for Praxis.
 //!
-//! Praxis owns INITIATE, ACQUIRE, REVOKE, workflow policy, credential renewal,
-//! and downstream credential injection. RHBK remains the OAuth authorization
-//! server and token issuer. Store implementations are replaceable; the filter
-//! factory currently wires explicitly test-only in-memory stores.
+//! Praxis owns INITIATE, RECOVER, ACQUIRE, REVOKE, workflow policy, credential
+//! renewal, and downstream credential injection. RHBK remains the OAuth
+//! authorization server and token issuer. Store implementations are replaceable;
+//! the filter factory currently wires explicitly test-only in-memory stores.
 
 #![forbid(unsafe_code)]
 
@@ -24,14 +24,17 @@ pub use authorization_server::{
 };
 pub use filter::WorkflowDelegationFilter;
 pub use manager::{
-    AcquireRequest, DelegationError, DelegationManager, InitiateRequest, InitiateResult, RevokeRequest, TargetPolicy,
+    AcquireRequest, DelegationError, DelegationManager, InitiateRequest, InitiateResult, PrincipalPolicy,
+    PrincipalPolicyError, RecoverRequest, RecoverResult, RevokeRequest, TargetPolicy,
 };
 use praxis_filter::export_filters;
-pub use session::{DelegationSession, DelegationSessionId, DelegationStatus, ExecutionCredential, Secret, SecretRef};
+pub use session::{
+    DelegationSession, DelegationSessionId, DelegationStatus, ExecutionCredential, PrincipalId, Secret, SecretRef,
+};
 pub use store::{CredentialStore, DelegationStore, InMemoryCredentialStore, InMemoryDelegationStore, StoreError};
 pub use workload_auth::{
     AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, SpiffeWorkloadApiTokenProvider, WorkloadAuthError,
-    WorkloadAuthenticator, WorkloadTokenProvider,
+    WorkloadAuthenticator, WorkloadTokenError, WorkloadTokenProvider,
 };
 
 export_filters! {

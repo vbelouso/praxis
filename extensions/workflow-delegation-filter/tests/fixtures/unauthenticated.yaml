@@ -10,14 +10,21 @@ filter_chains:
           - path_prefix: /
             cluster: agent
       - filter: workflow_delegation
-        workload_auth:
-          jwt_svid_audience: praxis-workflow-delegation
         token_url: https://127.0.0.1:9/realms/praxis/protocol/openid-connect/token
         introspection_url: https://127.0.0.1:9/realms/praxis/protocol/openid-connect/token/introspect
         requester_client_id: test-client
         requester_client_secret_env: PRAXIS_TEST_DELEGATION_SECRET
         continuation_audience: test-client
         test_only_in_memory_storage: true
+        authenticated_identity_namespace: test
+        principal_policy:
+          initiators:
+            - api
+          executors:
+            - worker
+          revokers:
+            - api
+            - worker
         targets:
           - cluster: agent
             audience: agent

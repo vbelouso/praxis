@@ -275,6 +275,17 @@ spec:
               value: serve
             - name: PORT
               value: "8081"
+            {{- if .Values.mas.delegation.enabled }}
+            - name: PRAXIS_DELEGATION_ENABLED
+              value: "true"
+            - name: PRAXIS_DELEGATION_BASE_URL
+              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
+            - name: PRAXIS_DELEGATION_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
+                  key: {{ .Values.mas.delegation.serviceKeys.apiKey | quote }}
+            {{- end }}
             - name: GUNICORN_WORKERS
               value: {{ .Values.mas.api.gunicornWorkers | quote }}
             - name: GUNICORN_THREADS
@@ -395,6 +406,17 @@ spec:
           env:
             - name: ROLE
               value: temporal-worker
+            {{- if .Values.mas.delegation.enabled }}
+            - name: PRAXIS_DELEGATION_ENABLED
+              value: "true"
+            - name: PRAXIS_DELEGATION_BASE_URL
+              value: {{ printf "http://%s-praxis.%s.svc:8080" $name .Release.Namespace | quote }}
+            - name: PRAXIS_DELEGATION_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.mas.delegation.serviceKeys.secretName | quote }}
+                  key: {{ .Values.mas.delegation.serviceKeys.workerKey | quote }}
+            {{- end }}
             - name: WORKER_THREADS
               value: {{ .Values.mas.worker.threads | quote }}
             - name: MONGODB_URI

@@ -21,6 +21,7 @@ class PrepareTests(unittest.TestCase):
         self.checkout = Path(self.temporary.name)
         self.git("init", "--quiet")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                  "commit", "--quiet", "--allow-empty", "-m", "fixture")
         self.old_destination, self.old_revision = PREPARE.DESTINATION, PREPARE.REVISION
         self.addCleanup(self.restore)

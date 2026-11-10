@@ -27,6 +27,7 @@ class BuildPreparationTests(unittest.TestCase):
         self.git(self.source, "init", "--quiet")
         self.git(self.source, "add", ".")
         self.git(self.source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                  "commit", "--quiet", "-m", "fixture")
         self.previous = BUILD.ROOT, BUILD.DESTINATION, BUILD.REVISION
         self.addCleanup(self.restore)

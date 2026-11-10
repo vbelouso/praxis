@@ -1,6 +1,6 @@
 # Praxis Workflow Delegation Extension
 
-Praxis Workflow Delegation manages long-running workflow authorization inside a Praxis host. It provides INITIATE, ACQUIRE, and REVOKE, applies target and scope policy, and injects short-lived credentials for downstream Agents. Red Hat build of Keycloak (RHBK) remains the OAuth authorization server and token issuer.
+Praxis Workflow Delegation manages long-running workflow authorization inside a Praxis host. It provides INITIATE, RECOVER, ACQUIRE, and REVOKE, applies target and scope policy, and injects short-lived credentials for downstream Agents. Red Hat build of Keycloak (RHBK) remains the OAuth authorization server and token issuer.
 
 ## Integrating the Filter
 
@@ -8,23 +8,26 @@ The crate exports the `workflow_delegation` HTTP filter and declares Praxis's ex
 
 Refer to [Integration Details](../../integration/README.md) for registration, package alignment, build commands, and version requirements.
 
-Place the router before `workflow_delegation` and load balancing after it. The router selects the target cluster; the delegation filter checks its policy before forwarding. Route the INITIATE and REVOKE paths through the same filter chain.
+Place the router before `workflow_delegation` and load balancing after it. The router selects the target cluster; the delegation filter checks its policy before forwarding. Route the INITIATE, RECOVER, and REVOKE paths through the same filter chain.
 
 ## Identity and Trust
 
 `root_subject` identifies the OAuth subject whose authorization starts the workflow. Praxis obtains this value from RHBK introspection during INITIATE and stores it in session metadata.
 
-Praxis authenticates each caller with a short-lived SPIFFE JWT-SVID in the `Authorization: Bearer` header. The filter validates the token through the local SPIFFE Workload API for the configured `workload_auth.jwt_svid_audience`. The resulting SPIFFE ID is the stable caller identity.
+Praxis authenticates lifecycle callers through PPE's header-phase API-key identity policy. The filter consumes PPE's `AuthenticatedIdentity` and uses its namespace and subject as the stable principal. Configure distinct API and Worker identities: the API principal initiates, recovers, and compensates a submission, while the Worker principal acquires target credentials and performs terminal revocation. A workflow ID or delegation session reference selects a session but does not authorize access.
 
-The Praxis workload must access the SPIFFE Workload API socket. For a CSI-mounted socket, configure `SPIFFE_ENDPOINT_SOCKET` with the socket path exposed to the container. Configure transport TLS separately. The extension uses JWT-SVID identity for workflow authorization and does not authorize the caller from mTLS certificate metadata or `peer_identity_trust`.
+Praxis still uses the SPIFFE Workload API to obtain target-audience JWT-SVIDs for downstream Agents. For a CSI-mounted socket, configure `SPIFFE_ENDPOINT_SOCKET` with the socket path exposed to the container. Configure transport TLS separately. The delegation lifecycle uses PPE identities, not mTLS certificate metadata or `peer_identity_trust`.
 
-The session binds to the SPIFFE ID that INITIATE authenticated. Later requests can use a renewed JWT-SVID for that same SPIFFE ID. The `delegation_session_id` is an opaque lookup reference. The session ID and `workflow_id` do not authenticate callers.
+The chart has two mutually exclusive inbound profiles. `mas.delegation.enabled` places PPE's API-key identity policy before the filter and enables operation-specific lifecycle authorization. `mas.enableSpiffe` enables optional caller JWT-SVID validation for the MAS Worker proxy compatibility path. That SVID proves caller identity but grants no INITIATE, RECOVER, ACQUIRE, or REVOKE permission: a routed request without workflow/session context returns 400, and a complete request is denied with 403. Do not enable both profiles at once.
+
+The session records the initiating API principal and separately authorizes configured executor and revoker principals. The `delegation_session_id` is an opaque lookup reference. The session ID and `workflow_id` do not authenticate callers.
 
 ## Credential Roles
 
 | Credential | Purpose | Handling |
 | --- | --- | --- |
-| Caller JWT-SVID | Authenticates the calling workload to Praxis | Validated through the Workload API and replaced before forwarding |
+| MAS API or Worker API key | Authenticates a lifecycle caller to Praxis | Validated and mapped to a PPE `AuthenticatedIdentity` before the delegation filter |
+| Optional caller JWT-SVID | Authenticates the MAS Worker proxy compatibility request | Validated for the configured audience; does not grant delegation lifecycle permission |
 | Praxis JWT-SVID | Authenticates Praxis to the target Agent | Fetched for the configured target audience and sent in `x-spiffe-jwt-svid` |
 | Initiating access token | Establishes workflow authorization during INITIATE | Used only during INITIATE |
 | Renewable credential | Continues authorization after the initiating token expires | Stored through `CredentialStore` and never returned by the lifecycle API |
@@ -32,23 +35,29 @@ The session binds to the SPIFFE ID that INITIATE authenticated. Later requests c
 
 ## Initiating a Session
 
-Send `POST /_praxis/delegations/initiate` with a caller JWT-SVID, the initiating OAuth access token in `x-workflow-subject-token`, and the workflow, target, and scope context:
+Send `POST /_praxis/delegations/initiate` with the MAS API key, the initiating OAuth access token in `x-workflow-subject-token`, and the workflow, target, and scope context:
 
 ```http
-Authorization: Bearer <caller-JWT-SVID>
+Authorization: Bearer <mas-api-key>
 x-workflow-subject-token: <initiating-access-token>
 x-workflow-id: W123
 x-workflow-targets: agent-c
 x-workflow-scope: agent.invoke
 ```
 
-Praxis validates the workload identity, introspects the initiating token through RHBK, and records its trusted subject. It then uses standard OAuth token exchange to establish renewable authorization. The manager stores the renewable secret separately from session metadata and returns only `delegation_session_id`.
+PPE validates the API key and publishes the configured MAS API principal as `AuthenticatedIdentity`. Praxis introspects the initiating token through RHBK and records its trusted subject. It then uses standard OAuth token exchange to establish renewable authorization. The manager stores the renewable secret separately from session metadata and returns only `delegation_session_id`.
+
+## Recovering an INITIATE Reference
+
+Send `POST /_praxis/delegations/recover` with the MAS API key, `x-workflow-id`, `x-workflow-targets`, and `x-workflow-scope`. Do not send the initiating access token or a session reference.
+
+Praxis returns the existing opaque reference only when the active session matches the original API principal, Workflow ID, targets, and scopes. Recovery does not change the stored OAuth subject, create or refresh a grant, acquire a target token, or update session state. Praxis returns the response with `Cache-Control: no-store`.
 
 ## Acquiring a Target Credential
 
-ACQUIRE occurs as part of a routed downstream request. The Orchestrator sends a fresh caller JWT-SVID, `x-workflow-id`, and `x-workflow-delegation-session`. Praxis checks the active session, workflow match, bound SPIFFE ID, target allowlist, and scope ceiling.
+ACQUIRE occurs as part of a routed downstream request. MAS sends its Worker API key, `x-workflow-id`, and `x-workflow-delegation-session`. Praxis checks the active session, Worker principal, workflow match, target allowlist, and scope ceiling.
 
-The manager refreshes the renewable authorization, exchanges the resulting access token for the configured target audience, and enforces `max_token_lifetime_seconds`. Praxis replaces the caller's `Authorization` header with the short-lived OAuth Bearer token and adds a target-audience SPIFFE JWT-SVID in `x-spiffe-jwt-svid`. The Agent validates the JWT-SVID through its local Workload API and checks that it identifies the expected Praxis workload. It validates the OAuth token separately for issuer, target audience, and scope. Praxis removes internal workflow, session, target, scope, and subject-token headers before forwarding. It also removes the downstream `Authorization` and `x-spiffe-jwt-svid` response headers before returning the response to the Orchestrator.
+The manager refreshes the renewable authorization, exchanges the resulting access token for the configured target audience, and enforces `max_token_lifetime_seconds`. Praxis replaces the Worker's `Authorization` header with the short-lived OAuth Bearer token and adds a target-audience SPIFFE JWT-SVID in `x-spiffe-jwt-svid`. The Agent validates the JWT-SVID through its local Workload API and checks that it identifies the expected Praxis workload. It validates the OAuth token separately for issuer, target audience, and scope. Praxis removes internal workflow, session, target, scope, and subject-token headers before forwarding. It also removes the downstream `Authorization` and `x-spiffe-jwt-svid` response headers before returning the response to MAS.
 
 Set `workload_jwt_svid_audience` for each target. When omitted, the filter uses the target cluster name. The target Agent must validate the JWT-SVID for the same audience.
 
@@ -58,7 +67,7 @@ Praxis scope values are local policy checks. Configure RHBK roles, client scopes
 
 ## Revoking a Session
 
-Send `POST /_praxis/delegations/revoke` with a fresh caller JWT-SVID, `x-workflow-id`, and `x-workflow-delegation-session`. Praxis verifies the session owner, marks the session revoked, and deletes its renewable credential. Later ACQUIRE requests fail closed.
+Send `POST /_praxis/delegations/revoke` with an authorized API or Worker key, `x-workflow-id`, and `x-workflow-delegation-session`. Praxis verifies the configured revoker principal, marks the session revoked, and deletes its renewable credential. Authorized repeated REVOKE requests retry deletion. Later ACQUIRE requests fail closed.
 
 REVOKE does not revoke target access tokens that RHBK already issued. Those tokens remain valid until their expiry.
 
@@ -81,6 +90,6 @@ RHBK controls renewable credential lifetime. If RHBK rejects a refresh, ACQUIRE 
 
 ## Request Errors and Integration Tests
 
-Malformed lifecycle context returns 400. Missing or invalid caller JWT-SVIDs return 401. Session and policy denials return 403. Workload API, RHBK, and storage failures return 503.
+Malformed lifecycle context returns 400. Missing or invalid API keys return 401. Session and principal-policy denials return 403. Workload API, RHBK, and storage failures return 503.
 
-The lifecycle tests use a fake authorization server and in-memory stores. The OpenShift integration test exercises SPIFFE validation, RHBK exchange and refresh, target credential injection, and revocation. Refer to the [OpenShift demo guide](../../demo/openshift/README.md) for its environment requirements.
+The lifecycle tests use a fake authorization server and in-memory stores. The PPE authentication test runs the chart's API-key policy through the real Praxis filter chain. The live Workload API test for downstream JWT-SVID issuance is ignored unless explicitly enabled. Refer to the [OpenShift demo guide](../../demo/openshift/README.md) for its environment requirements.

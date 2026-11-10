@@ -6,7 +6,7 @@
 # Requires a Praxis executable built with this extension and access to the local
 # SPIFFE Workload API socket (`SPIFFE_ENDPOINT_SOCKET`). This example uses
 # Keycloak Federated Client Authentication. TLS protects transport;
-# caller workload identity is validated from JWT-SVIDs, not TLS client certs.
+# caller identity is validated by the PPE API-key policy, not TLS client certs.
 # This example uses in-memory stores for integration testing; state is lost on restart.
 #
 # This example uses private service addresses; production deployments should
@@ -31,6 +31,9 @@ insecure_options:
 filter_chains:
   - name: workflow
     filters:
+      - filter: policy
+        config_path: /etc/praxis/ppe-api-key-policy.yaml
+
       - filter: router
         routes:
           - path_prefix: "/_praxis/delegations/"
@@ -39,14 +42,21 @@ filter_chains:
             cluster: ols-agent
 
       - filter: workflow_delegation
-        workload_auth:
-          jwt_svid_audience: praxis-workflow-delegation
         token_url: https://rhbk.internal/realms/praxis/protocol/openid-connect/token
         introspection_url: https://rhbk.internal/realms/praxis/protocol/openid-connect/token/introspect
-        requester_client_id: rh-orchestrator
+        requester_client_id: workflow-delegation
         requester_client_assertion_audience: https://rhbk.internal/realms/praxis
-        continuation_audience: rh-orchestrator
+        continuation_audience: workflow-delegation
         test_only_in_memory_storage: true
+        authenticated_identity_namespace: mas
+        principal_policy:
+          initiators:
+            - mas-api
+          executors:
+            - mas-worker
+          revokers:
+            - mas-api
+            - mas-worker
         session_header: x-workflow-delegation-session
         workflow_id_header: x-workflow-id
         subject_token_header: x-workflow-subject-token

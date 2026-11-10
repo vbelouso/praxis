@@ -29,10 +29,25 @@ This proxy demonstrates worker identity authentication only. It strips incoming 
 
 The integration does not add Praxis INITIATE, ACQUIRE, or REVOKE calls to MAS. It does not change the Praxis delegation filter, target-agent authorization, Token Exchange, refresh, or session lifecycle. Do not treat an accepted SVID as authorization to invoke an agent.
 
-The previous task notes recorded a worker socket mount on cn-ai-lab, but they do not establish the state of the current release. The optional sidecar must be built and deployed with `mas.enableSpiffe: true` before live validation.
+Revision 15 used a direct CSI socket mount in the MAS worker container. Revision 16 replaces it with the optional sidecar mount described above.
 
-## Validation
+## Validation Results
+
+The following checks passed:
+
+- `cargo check --locked --offline --manifest-path demo/app/Cargo.toml` and `cargo +nightly fmt --check --manifest-path demo/app/Cargo.toml` passed.
+- `helm lint` passed. Helm rendering with `mas.enableSpiffe: false` omitted the proxy resources and Workload API volume. Rendering with `mas.enableSpiffe: true` included the sidecar, Service, NetworkPolicy, and volume.
+- The A2A image was built and pushed with the Makefile's default commit tag, `c013ccd5da26176bd52c6dbb36dc9485a21bfac3`.
+- Helm release `workflow` was upgraded to revision 16 on cn-ai-lab with `mas.enableSpiffe: true`. Worker pod `workflow-mas-worker-574bb7d5b7-dzqb5` reached `2/2 Running`; the proxy container saw the Workload API socket.
+- Agent Card discovery through the proxy returned HTTP 200 and advertised both interfaces through the internal proxy Service.
+- A POST through the proxy with a forged bearer and forged delegation-session header returned HTTP 400. Proxy and Praxis logs shared request ID `5e90ef77-c592-4516-88de-06032560d535`. Praxis returns 401 when SVID authentication fails; its request filter authenticates the SVID before it checks delegation context. The 400 therefore confirms SVID authentication passed, then Praxis rejected the missing workflow or session context.
+- A direct request to Praxis with a forged bearer returned HTTP 401.
+- A MAS workflow run called the public Praxis Route directly at `/agent-a/` and received HTTP 401. Praxis logged request ID `5fd46c51833bf51d2bfe000000000001`; the worker proxy had no corresponding request. This confirms that the MAS A2A node was not configured to use the optional proxy.
+
+The A2A POST was a proxy probe from the MAS API pod. It was not a workflow submitted through MAS.
+
+## Remaining Work
+
+Update the MAS A2A node's Agent A URL to `http://workflow-mas-a2a-proxy.workflow-delegation.svc:8090/agent-a/`. Use the corresponding `/agent-b/` URL for Agent B. Then rerun the workflow and correlate its A2A request with the proxy and Praxis logs. The proxy sends a fresh SVID, but the current integration still lacks delegation-session and workflow context, so Praxis is expected to reject the request after SVID authentication. Completing INITIATE, ACQUIRE, and REVOKE remains outside this step. Never log or persist a raw token or SVID.
 
 Use **cn-ai-lab** for MAS, Praxis, SPIRE, and agent operations. Do not use ai-dev03.
-
-Validate the chart with the option both disabled and enabled. Then deploy the enabled configuration, verify that the proxy receives a SVID from the mounted socket, and submit a real MAS workflow through the existing Console or API path. Correlate the proxy's `x-request-id` with the Praxis access log. Record whether Praxis rejects the SVID or accepts it and denies the request for missing delegation-session context. Never log or persist a raw token or SVID.

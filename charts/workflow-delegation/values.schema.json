@@ -13,6 +13,9 @@
         "enabled": {
           "type": "boolean"
         },
+        "enableSpiffe": {
+          "type": "boolean"
+        },
         "imagePullPolicy": {
           "type": "string",
           "enum": ["Always", "IfNotPresent", "Never"]
@@ -83,6 +86,99 @@
             }
           }
         },
+        "delegation": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "identityNamespace": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^\\S+$"
+            },
+            "apiPrincipal": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^\\S+$"
+            },
+            "workerPrincipal": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^\\S+$"
+            },
+            "identityKeyDirectory": {
+              "type": "object",
+              "properties": {
+                "secretName": {
+                  "type": "string"
+                },
+                "secretKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "serviceKeys": {
+              "type": "object",
+              "properties": {
+                "secretName": {
+                  "type": "string"
+                },
+                "apiKey": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "workerKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "enabled",
+                  "identityNamespace",
+                  "apiPrincipal",
+                  "workerPrincipal",
+                  "identityKeyDirectory",
+                  "serviceKeys"
+                ],
+                "properties": {
+                  "identityKeyDirectory": {
+                    "properties": {
+                      "secretName": {
+                        "minLength": 1
+                      }
+                    },
+                    "required": ["secretName", "secretKey"]
+                  },
+                  "serviceKeys": {
+                    "properties": {
+                      "secretName": {
+                        "minLength": 1
+                      }
+                    },
+                    "required": ["secretName", "apiKey", "workerKey"]
+                  }
+                }
+              }
+            }
+          ]
+        },
         "test": {
           "type": "object",
           "properties": {
@@ -92,13 +188,67 @@
             "blueprintId": {
               "type": "string"
             },
+            "expectedAgentAUid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "expectedAgentBUid": {
+              "type": "string",
+              "minLength": 1
+            },
+            "apiAudience": {
+              "type": "string"
+            },
             "clientAssertionAudience": {
               "type": "string",
               "pattern": "^$|^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%-]+)*$"
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "not": {
+            "properties": {
+              "enableSpiffe": {
+                "const": true
+              },
+              "delegation": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": ["enabled"]
+              }
+            },
+            "required": ["enableSpiffe", "delegation"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "delegation": {
+                "properties": {
+                  "enabled": {
+                    "const": true
+                  }
+                },
+                "required": ["enabled"]
+              }
+            },
+            "required": ["delegation"]
+          },
+          "then": {
+            "required": ["enabled"],
+            "properties": {
+              "enabled": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
     },
     "rhbk": {
       "type": "object",
@@ -174,19 +324,6 @@
       "properties": {
         "enabled": {
           "type": "boolean"
-        }
-      }
-    },
-    "demo": {
-      "type": "object",
-      "properties": {
-        "rustOrchestrator": {
-          "type": "object",
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            }
-          }
         }
       }
     },

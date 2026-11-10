@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Praxis Contributors
 
-//! SPIFFE JWT-SVID authentication for lifecycle requests.
+//! Optional inbound SPIFFE authentication and outbound workload token issuance.
 
 use std::sync::Arc;
 
@@ -19,26 +19,23 @@ pub struct AuthenticatedWorkload {
 }
 
 impl AuthenticatedWorkload {
-    /// Construct an authenticated workload result from a parsed SPIFFE ID.
-    ///
-    /// Implementations of [`WorkloadAuthenticator`] should only construct this
-    /// value after validating the presented workload credential.
+    /// Construct a workload result after validating its presented credential.
     #[must_use]
     pub const fn new(spiffe_id: SpiffeId) -> Self {
         Self { spiffe_id }
     }
 
-    /// Return the stable SPIFFE workload principal.
+    /// Return the stable SPIFFE workload identity.
     #[must_use]
     pub const fn spiffe_id(&self) -> &SpiffeId {
         &self.spiffe_id
     }
 }
 
-/// Workload authentication failure with no credential material in its display.
+/// Inbound workload authentication failure without credential material.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum WorkloadAuthError {
-    /// The supplied credential is not a valid JWT-SVID for the configured audience.
+    /// The supplied JWT-SVID is invalid for the configured audience.
     #[error("invalid workload credential")]
     InvalidCredential,
     /// The local SPIFFE Workload API is unavailable or misconfigured.
@@ -46,18 +43,26 @@ pub enum WorkloadAuthError {
     Unavailable,
 }
 
-/// Validates the request's workload credential and returns its SPIFFE identity.
+/// Validates a request credential and returns its SPIFFE identity.
 #[async_trait]
 pub trait WorkloadAuthenticator: Send + Sync {
     /// Authenticate one short-lived workload credential.
     async fn authenticate(&self, credential: SecretString) -> Result<AuthenticatedWorkload, WorkloadAuthError>;
 }
 
-/// Obtains a short-lived JWT-SVID for an outbound workload request.
+/// Failure to obtain an outbound workload credential.
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum WorkloadTokenError {
+    /// The local SPIFFE Workload API is unavailable or misconfigured.
+    #[error("workload token service unavailable")]
+    Unavailable,
+}
+
+/// Obtains a short-lived JWT-SVID for one exact downstream audience.
 #[async_trait]
 pub trait WorkloadTokenProvider: Send + Sync {
-    /// Fetch a JWT-SVID for one exact audience from the local Workload API.
-    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadAuthError>;
+    /// Fetch a JWT-SVID from the local Workload API.
+    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadTokenError>;
 }
 
 /// SPIFFE Workload API implementation for outbound JWT-SVID acquisition.
@@ -84,25 +89,24 @@ impl Default for SpiffeWorkloadApiTokenProvider {
 
 #[async_trait]
 impl WorkloadTokenProvider for SpiffeWorkloadApiTokenProvider {
-    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadAuthError> {
+    async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadTokenError> {
         let client = self
             .client
             .get_or_try_init(WorkloadApiClient::connect_env)
             .await
-            .map_err(|_error| WorkloadAuthError::Unavailable)?;
+            .map_err(|_error| WorkloadTokenError::Unavailable)?;
         let token = client
             .fetch_jwt_token([audience], None)
             .await
-            .map_err(|_error| WorkloadAuthError::Unavailable)?;
+            .map_err(|_error| WorkloadTokenError::Unavailable)?;
         Ok(SecretString::new(token.into()))
     }
 }
 
-/// SPIFFE Workload API implementation using the configured local endpoint.
+/// SPIFFE Workload API implementation for optional inbound JWT-SVID authentication.
 ///
-/// The client connects lazily through `SPIFFE_ENDPOINT_SOCKET`, so filter
-/// construction remains synchronous while the first authenticated request
-/// establishes the gRPC connection.
+/// The client connects lazily through `SPIFFE_ENDPOINT_SOCKET` when the first
+/// request uses the compatibility authentication profile.
 pub struct SpiffeWorkloadApiAuthenticator {
     /// Exact configured JWT-SVID audience.
     audience: Arc<str>,
@@ -166,7 +170,7 @@ mod tests {
 
     #[test]
     fn parsed_identity_is_retained_as_workload_principal() {
-        let id = SpiffeId::new("spiffe://cluster.local/ns/unifai/sa/orchestrator-sa").expect("test SPIFFE ID is valid");
+        let id = SpiffeId::new("spiffe://cluster.local/ns/unifai/sa/mas-worker").expect("test SPIFFE ID is valid");
         let workload = AuthenticatedWorkload::new(id.clone());
 
         assert_eq!(workload.spiffe_id(), &id);

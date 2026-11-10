@@ -11,6 +11,12 @@
 {{- if and .Values.mas.enableSpiffe (not .Values.mas.enabled) -}}
 {{- fail "mas.enableSpiffe requires mas.enabled" -}}
 {{- end -}}
+{{- if and .Values.mas.enableSpiffe .Values.mas.delegation.enabled -}}
+{{- fail "mas.enableSpiffe and mas.delegation.enabled select different inbound authentication profiles and cannot both be enabled" -}}
+{{- end -}}
+{{- if and .Values.mas.delegation.enabled (not .Values.mas.enabled) -}}
+{{- fail "mas.delegation.enabled requires mas.enabled" -}}
+{{- end -}}
 {{- $_ := required "images.praxis is required" .Values.images.praxis -}}
 {{- $_ := required "images.app is required" .Values.images.app -}}
 {{- $_ := required "spiffe.trustDomain is required" .Values.spiffe.trustDomain -}}
@@ -26,14 +32,14 @@
 {{- if and (empty .Values.appsDomain) (empty .Values.route.praxisHost) -}}
 {{- fail "set appsDomain or route.praxisHost" -}}
 {{- end -}}
-{{- if and .Values.demo.rustOrchestrator.enabled (empty .Values.appsDomain) (empty .Values.route.orchestratorHost) -}}
-{{- fail "set appsDomain or route.orchestratorHost when demo.rustOrchestrator.enabled is true" -}}
-{{- end -}}
 {{- if and .Values.mas.enabled (empty .Values.appsDomain) (empty .Values.route.masHost) -}}
 {{- fail "set appsDomain or route.masHost when the MAS front door is enabled" -}}
 {{- end -}}
 {{- if and .Values.mas.enabled .Values.mas.test.enabled (empty .Values.mas.test.blueprintId) -}}
 {{- fail "mas.test.blueprintId must identify an existing MAS workflow that invokes Agent A and Agent B" -}}
+{{- end -}}
+{{- if and .Values.mas.enabled .Values.mas.test.enabled (eq .Values.mas.test.expectedAgentAUid .Values.mas.test.expectedAgentBUid) -}}
+{{- fail "mas.test.expectedAgentAUid and mas.test.expectedAgentBUid must be distinct" -}}
 {{- end -}}
 {{- if .Values.rhbk.bootstrap.enabled -}}
 {{- $_ := required "rhbk.bootstrap.adminSecret is required" .Values.rhbk.bootstrap.adminSecret -}}

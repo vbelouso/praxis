@@ -11,12 +11,6 @@ setup:
 application:
   enabled: true
 
-# Optional Rust demonstration Orchestrator and its Rust-specific acceptance
-# run. The ACME simulation and Agent A/B are independent of this workload.
-demo:
-  rustOrchestrator:
-    enabled: false
-
 # Supply immutable image tags or digests for your registry.
 images:
   praxis: ""
@@ -27,7 +21,6 @@ imagePullSecrets: []
 appsDomain: ""
 route:
   praxisHost: ""
-  orchestratorHost: ""
   masHost: ""
 spiffe:
   trustDomain: ""
@@ -74,8 +67,8 @@ test:
 # acceptance test. Set enabled=false to install only the delegation demo.
 mas:
   enabled: true
-  # Enables a MAS worker sidecar that obtains SPIFFE JWT-SVIDs and forwards
-  # A2A traffic through Praxis. MAS API authentication remains OAuth-based.
+  # Enables the MAS Worker SVID proxy and Praxis's auth-only caller SVID path.
+  # Mutually exclusive with the PPE delegation lifecycle profile below.
   enableSpiffe: false
   imagePullPolicy: Always
   images:
@@ -141,12 +134,32 @@ mas:
     requireInternalUser: false
     adminUsers:
       - acme-agent
+  delegation:
+    # Enable PPE API-key authentication for the MAS-to-Praxis lifecycle path.
+    # The referenced Secrets must be provisioned outside Helm.
+    enabled: false
+    identityNamespace: mas
+    apiPrincipal: mas-api
+    workerPrincipal: mas-worker
+    identityKeyDirectory:
+      secretName: ""
+      secretKey: keys.yaml
+    serviceKeys:
+      secretName: ""
+      apiKey: api-key
+      workerKey: worker-key
   test:
     # Enable the autonomous ACME-to-MAS session acceptance test with helm test.
     enabled: false
     # Existing MAS workflow that invokes Agent A and Agent B; required when enabled.
     blueprintId: ""
-    # JWT-SVID audience for the issuer that MAS trusts; defaults to its issuer URI.
+    # Agent node UIDs used by the demo MAS blueprint.
+    expectedAgentAUid: agent_a
+    expectedAgentBUid: agent_b
+    # Audience in the ACME access token; defaults to the RHBK requester client ID.
+    # Set this when the internal MAS API uses a custom RHBK audience.
+    apiAudience: ""
+    # JWT-SVID audience for federated client authentication; defaults to internal RHBK.
     clientAssertionAudience: ""
   routeTimeoutSeconds: 900
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Praxis Contributors
 
-//! Live JWT-SVID acceptance coverage requiring an accessible SPIRE Agent.
+//! Live JWT-SVID issuance coverage requiring an accessible SPIRE Agent.
 
 #[cfg(test)]
 #[expect(clippy::allow_attributes, reason = "test-only lint relaxations")]
@@ -11,40 +11,28 @@
     reason = "live integration test assertions"
 )]
 mod tests {
-    use praxis_workflow_delegation_filter::{
-        SpiffeWorkloadApiAuthenticator, WorkloadAuthError, WorkloadAuthenticator as _,
-    };
-    use secrecy::SecretString;
+    use praxis_workflow_delegation_filter::{SpiffeWorkloadApiTokenProvider, WorkloadTokenProvider as _};
+    use secrecy::ExposeSecret as _;
+    use spiffe::WorkloadApiClient;
 
     #[tokio::test]
-    #[ignore = "requires SPIFFE_ENDPOINT_SOCKET and pre-issued JWT-SVID fixtures"]
-    async fn workload_api_validates_audience_expiry_and_stable_spiffe_identity() {
+    #[ignore = "requires SPIFFE_ENDPOINT_SOCKET and a registered Praxis workload"]
+    async fn workload_api_issues_audience_bound_token_for_downstream_agents() {
         let audience = std::env::var("PRAXIS_TEST_JWT_SVID_AUDIENCE").expect("set the expected JWT-SVID audience");
         let expected_spiffe_id = std::env::var("PRAXIS_TEST_EXPECTED_SPIFFE_ID").expect("set the expected SPIFFE ID");
-        let authenticator = SpiffeWorkloadApiAuthenticator::new(audience);
-
-        let valid = authenticator
-            .authenticate(secret_env("PRAXIS_TEST_JWT_SVID_VALID"))
+        let provider = SpiffeWorkloadApiTokenProvider::new();
+        let token = provider
+            .fetch_jwt_svid(&audience)
             .await
-            .expect("SPIRE should validate the correctly-audienced JWT-SVID");
-        let rotated = authenticator
-            .authenticate(secret_env("PRAXIS_TEST_JWT_SVID_ROTATED"))
+            .expect("SPIRE should issue a JWT-SVID for the configured Agent audience");
+        let client = WorkloadApiClient::connect_env()
             .await
-            .expect("SPIRE should validate a fresh JWT-SVID for the same workload");
-        assert_eq!(valid.spiffe_id().to_string(), expected_spiffe_id);
-        assert_eq!(rotated.spiffe_id(), valid.spiffe_id());
+            .expect("connect to the local SPIFFE Workload API");
+        let identity = client
+            .validate_jwt_token(&audience, token.expose_secret())
+            .await
+            .expect("the issued token should validate for the requested audience");
 
-        for variable in ["PRAXIS_TEST_JWT_SVID_WRONG_AUDIENCE", "PRAXIS_TEST_JWT_SVID_EXPIRED"] {
-            assert!(matches!(
-                authenticator.authenticate(secret_env(variable)).await,
-                Err(WorkloadAuthError::InvalidCredential)
-            ));
-        }
-    }
-
-    /// Load a secret test fixture without including its contents in panic text.
-    fn secret_env(name: &str) -> SecretString {
-        let secret = std::env::var(name).expect("set all required JWT-SVID fixtures");
-        SecretString::new(secret.into())
+        assert_eq!(identity.spiffe_id().to_string(), expected_spiffe_id);
     }
 }

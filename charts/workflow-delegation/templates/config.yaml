@@ -9,37 +9,8 @@ metadata:
 data:
   praxis.yaml: |
     {{- tpl (.Files.Get "files/praxis.yaml") . | nindent 4 }}
-{{- if .Values.demo.rustOrchestrator.enabled }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "wd.name" . }}-orchestrator
-  labels:
-    {{- include "wd.labels" . | nindent 4 }}
-data:
-  APP_ROLE: orchestrator
-  PRAXIS_JWT_SVID_AUDIENCE: {{ .Values.spiffe.audience | quote }}
-  SUBJECT_OAUTH_ISSUER: {{ include "wd.issuer" . | quote }}
-  SUBJECT_OAUTH_AUDIENCE: {{ .Values.rhbk.requesterClientId | quote }}
-  SUBJECT_OAUTH_JWKS_URL: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" .) | quote }}
-  PRAXIS_BASE_URL: {{ printf "https://%s" (include "wd.praxisHost" .) | quote }}
-  AGENT_A_PRAXIS_URL: {{ printf "https://%s/agent-a" (include "wd.praxisHost" .) | quote }}
-  AGENT_B_PRAXIS_URL: {{ printf "https://%s/agent-b" (include "wd.praxisHost" .) | quote }}
-  {{- $praxis := tpl (.Files.Get "files/praxis.yaml") . | fromYaml }}
-  {{- range $chain := $praxis.filter_chains }}
-  {{- range $filter := $chain.filters }}
-  {{- if eq $filter.filter "workflow_delegation" }}
-  {{- range $target := $filter.targets }}
-  {{ printf "%s_OAUTH_AUDIENCE" ($target.cluster | replace "-" "_" | upper) }}: {{ $target.audience | quote }}
+  {{- if and .Values.mas.enabled .Values.mas.delegation.enabled }}
+  ppe-api-key-policy.yaml: |
+    {{- .Files.Get "files/ppe-api-key-policy.yaml" | nindent 4 }}
   {{- end }}
-  {{- end }}
-  {{- end }}
-  {{- end }}
-  ORCHESTRATOR_PUBLIC_URL: {{ printf "https://%s" (include "wd.orchestratorHost" .) | quote }}
-  POC_WORKFLOW_ID_PREFIX: {{ .Release.Name | quote }}
-  WAIT_FOR_SUBJECT_EXPIRY: "true"
-  E2E_CAPTURE_TOKENS: {{ .Values.test.captureTokens | quote }}
-{{- end }}
-
 {{- end }}

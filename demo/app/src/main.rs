@@ -1,9 +1,15 @@
-use std::{collections::HashMap, env, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    env,
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -18,7 +24,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use spiffe::WorkloadApiClient;
-use tokio::{sync::RwLock, time::sleep};
+use tokio::time::sleep;
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -30,7 +36,6 @@ const WORKFLOW_HEADER: &str = "x-workflow-id";
 const TARGETS_HEADER: &str = "x-workflow-targets";
 const SCOPE_HEADER: &str = "x-workflow-scope";
 const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
-const ORCHESTRATOR_JWT_SVID_AUDIENCE: &str = "workflow-orchestrator";
 // The Praxis/RHBK SPIFFE federation integration uses this extension value.
 // RFC 7523 §2.2 defines the separate jwt-bearer assertion type.
 const SPIFFE_CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe";
@@ -88,26 +93,11 @@ fn token_record(token: &str) -> Value {
 #[derive(Clone)]
 struct AppState {
     role: Role,
-    tasks: Arc<RwLock<HashMap<String, TaskRecord>>>,
-    client: Client,
 }
 
 #[derive(Clone)]
 enum Role {
-    Orchestrator(Arc<OrchestratorConfig>),
     Agent(Arc<AgentConfig>),
-}
-
-struct OrchestratorConfig {
-    subject_verifier: JwtVerifier,
-    praxis_base_url: String,
-    target_a_base_url: String,
-    target_b_base_url: String,
-    target_a_audience: String,
-    target_b_audience: String,
-    configured_workflow_id: Option<String>,
-    wait_after_target_a: bool,
-    praxis_jwt_svid_audience: String,
 }
 
 struct AgentConfig {
@@ -120,21 +110,6 @@ struct AgentConfig {
     verifier: JwtVerifier,
 }
 
-#[derive(Clone, Copy)]
-struct WorkflowInput<'a> {
-    workflow_id: &'a str,
-    root_subject: &'a str,
-    caller_spiffe_id: &'a str,
-    subject_exp: u64,
-    request_text: &'a str,
-}
-
-#[derive(Clone, Copy)]
-struct WorkflowContext<'a> {
-    input: WorkflowInput<'a>,
-    session_id: &'a str,
-}
-
 struct JwtVerifier {
     client: Client,
     issuer: String,
@@ -142,18 +117,24 @@ struct JwtVerifier {
     jwks_url: String,
 }
 
-#[derive(Clone)]
-struct TaskRecord {
-    caller_spiffe_id: String,
-    task: Value,
+struct MasAcmeContext<'a> {
+    client: &'a Client,
+    workload_api: &'a WorkloadApiClient,
+    mas_url: &'a str,
+    issuer: &'a str,
+    assertion_audience: &'a str,
+    expected_spiffe_id: &'a str,
+    blueprint_id: &'a str,
+    expected_agent_uids: &'a BTreeSet<String>,
+    workflow_timeout_seconds: u64,
+    access_token: &'a mut Zeroizing<String>,
+    token_expires_at: &'a mut tokio::time::Instant,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct A2aRequest {
     message: A2aMessage,
-    #[serde(default)]
-    configuration: Option<A2aConfiguration>,
 }
 
 #[derive(Deserialize)]
@@ -162,13 +143,6 @@ struct JsonRpcRequest {
     id: Value,
     method: String,
     params: Value,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct A2aConfiguration {
-    #[serde(default)]
-    return_immediately: bool,
 }
 
 #[derive(Deserialize)]
@@ -221,37 +195,6 @@ struct A2aArtifact {
 #[derive(Serialize)]
 struct A2aPartOut {
     text: String,
-}
-
-#[derive(Deserialize)]
-struct InitiateResponse {
-    delegation_session_id: String,
-}
-
-#[derive(Deserialize)]
-struct AgentEvidence {
-    audience: String,
-    expires_at: u64,
-    subject: String,
-    internal_headers_absent: bool,
-    /// Token the agent actually received, as claims and optionally raw.
-    #[serde(default)]
-    delegated_token: Value,
-}
-
-#[derive(Deserialize)]
-struct AgentCard {
-    #[serde(rename = "supportedInterfaces")]
-    supported_interfaces: Vec<AgentInterface>,
-}
-
-#[derive(Deserialize)]
-struct AgentInterface {
-    url: String,
-    #[serde(rename = "protocolBinding")]
-    protocol_binding: String,
-    #[serde(rename = "protocolVersion")]
-    protocol_version: String,
 }
 
 #[derive(Deserialize)]
@@ -334,21 +277,6 @@ impl IntoResponse for ApiError {
 }
 
 impl JwtVerifier {
-    fn from_env(prefix: &str, client: Client) -> Result<Self, String> {
-        let issuer = required_env(&format!("{prefix}_ISSUER"))?;
-        let audience = required_env(&format!("{prefix}_AUDIENCE"))?;
-        let jwks_url = required_env(&format!("{prefix}_JWKS_URL"))?;
-        if !issuer.starts_with("https://") || !jwks_url.starts_with("https://") {
-            return Err(format!("{prefix} issuer and JWKS URL must use HTTPS"));
-        }
-        Ok(Self {
-            client,
-            issuer,
-            audience,
-            jwks_url,
-        })
-    }
-
     async fn verify(&self, token: &str) -> Result<Claims, ApiError> {
         let header =
             decode_header(token).map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid bearer credential"))?;
@@ -400,9 +328,6 @@ async fn run() -> Result<(), String> {
     if role_name == "workload-check" {
         return verify_workload_api().await;
     }
-    if role_name == "acme-agent" {
-        return run_acme_agent().await;
-    }
     if role_name == "mas-acme-agent" {
         return run_mas_acme_agent().await;
     }
@@ -415,24 +340,17 @@ async fn run() -> Result<(), String> {
         .build()
         .map_err(|_| "unable to create HTTPS client".to_owned())?;
     let role = match role_name.as_str() {
-        "orchestrator" => Role::Orchestrator(Arc::new(orchestrator_config(client.clone())?)),
         "agent-a" | "agent-b" => Role::Agent(Arc::new(agent_config(&role_name, client.clone())?)),
         _ => {
             return Err(
-                "APP_ROLE must be orchestrator, agent-a, agent-b, workload-check, acme-agent, mas-acme-agent, or mas-spiffe-proxy"
-                    .to_owned(),
+                "APP_ROLE must be agent-a, agent-b, workload-check, mas-acme-agent, or mas-spiffe-proxy".to_owned(),
             );
         },
     };
-    let app_state = AppState {
-        role,
-        tasks: Arc::new(RwLock::new(HashMap::new())),
-        client,
-    };
+    let app_state = AppState { role };
     let app = Router::new()
         .route("/healthz", get(health))
         .route("/.well-known/agent-card.json", get(agent_card))
-        .route("/tasks/{task_id}", get(get_task))
         .route("/message:send", post(send_message))
         .fallback(fallback)
         .layer(axum::extract::DefaultBodyLimit::max(1_048_576))
@@ -713,210 +631,18 @@ async fn mas_spiffe_proxy_agent_card(state: &MasSpiffeProxyState, agent: &str) -
     Json(card).into_response()
 }
 
-async fn run_acme_agent() -> Result<(), String> {
-    let issuer = required_https_url("SUBJECT_OAUTH_ISSUER")?;
-    let client_id = required_env("E2E_SUBJECT_CLIENT_ID")?;
-    let username = required_env("E2E_SUBJECT_USERNAME")?;
-    let password = Zeroizing::new(required_env("E2E_SUBJECT_PASSWORD")?);
-    let orchestrator_url = required_https_url("ORCHESTRATOR_PUBLIC_URL")?;
-    let token_endpoint = format!("{issuer}/protocol/openid-connect/token");
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|_| "unable to create HTTPS client".to_owned())?;
-    let workload_api = WorkloadApiClient::connect_env()
-        .await
-        .map_err(|_| "SPIFFE Workload API connection failed".to_owned())?;
-    let subject_verifier = JwtVerifier::from_env("SUBJECT_OAUTH", client.clone())?;
-    let subject_response = client
-        .post(token_endpoint)
-        .form(&[
-            ("grant_type", "password"),
-            ("client_id", client_id.as_str()),
-            ("username", username.as_str()),
-            ("password", password.as_str()),
-            ("scope", "openid"),
-        ])
-        .send()
-        .await
-        .map_err(|_| "Token_A request to RHBK failed".to_owned())?
-        .error_for_status()
-        .map_err(|_| "RHBK rejected the test subject-token request".to_owned())?;
-    let mut subject_body = Zeroizing::new(
-        subject_response
-            .text()
-            .await
-            .map_err(|_| "RHBK subject-token response was unreadable".to_owned())?,
-    );
-    let mut subject_json: Value = serde_json::from_str(subject_body.as_str())
-        .map_err(|_| "RHBK subject-token response was malformed".to_owned())?;
-    let subject_access_token = Zeroizing::new(
-        subject_json
-            .get("access_token")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| "RHBK response did not contain Token_A".to_owned())?
-            .to_owned(),
-    );
-    for field in ["access_token", "refresh_token", "id_token"] {
-        subject_json[field] = Value::Null;
-    }
-    drop(subject_json);
-    subject_body.zeroize();
-    let root_claims = subject_verifier
-        .verify(subject_access_token.as_str())
-        .await
-        .map_err(|_| "RHBK issued an invalid Token_A for the test requester".to_owned())?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "system clock is before the Unix epoch".to_owned())?
-        .as_secs();
-    let token_lifetime_seconds = root_claims.exp.saturating_sub(now);
-    if token_lifetime_seconds < 60 {
-        return Err("RHBK Token_A expires too soon to run the PoC".to_owned());
-    }
-    let caller_svid = fetch_workload_token(ORCHESTRATOR_JWT_SVID_AUDIENCE)
-        .await
-        .map_err(|_| "caller JWT-SVID fetch failed".to_owned())?;
-    let caller_identity = workload_api
-        .validate_jwt_token(ORCHESTRATOR_JWT_SVID_AUDIENCE, caller_svid.as_str())
-        .await
-        .map_err(|_| "caller JWT-SVID validation failed".to_owned())?;
-    let caller_spiffe_id = caller_identity.spiffe_id().to_string();
-    println!("ACME_AGENT_STARTED spiffe_id={caller_spiffe_id}");
-    println!("E2E_TOKEN_A_LIFETIME_SECONDS={token_lifetime_seconds}");
-    let root_token_record = token_record(subject_access_token.as_str());
-    let caller_svid_record = token_record(caller_svid.as_str());
-    trace(
-        "acme-agent",
-        "caller_credentials_obtained",
-        json!({
-            "caller_spiffe_id": caller_spiffe_id,
-            "token_a_lifetime_seconds": token_lifetime_seconds,
-            "token_a_issuer": issuer,
-            "token_a": root_token_record,
-            "jwt_svid_audience": ORCHESTRATOR_JWT_SVID_AUDIENCE,
-            "jwt_svid": caller_svid_record,
-        }),
-    );
-
-    let request = json!({
-        "message": {
-            "messageId": Uuid::new_v4().to_string(),
-            "parts": [{"text": "Run the workflow delegation PoC across Agent A and Agent B."}]
-        },
-        "configuration": {"returnImmediately": true}
-    });
-    let response = client
-        .post(format!("{orchestrator_url}/message:send"))
-        .bearer_auth(caller_svid.as_str())
-        .header(SUBJECT_TOKEN_HEADER, subject_access_token.as_str())
-        .header("A2A-Version", A2A_VERSION)
-        .header(header::CONTENT_TYPE, A2A_CONTENT_TYPE)
-        .header(header::ACCEPT, A2A_CONTENT_TYPE)
-        .json(&request)
-        .send()
-        .await
-        .map_err(|_| "A2A request to the Orchestrator failed".to_owned())?
-        .error_for_status()
-        .map_err(|_| "Orchestrator rejected the acme-agent request".to_owned())?;
-    drop(subject_access_token);
-    let initial: Value = response
-        .json()
-        .await
-        .map_err(|_| "Orchestrator A2A response was malformed".to_owned())?;
-    let task_id = initial
-        .pointer("/task/id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| "Orchestrator response did not contain an A2A task ID".to_owned())?;
-    println!("E2E_A2A_TASK_ACCEPTED task_id={task_id}");
-
-    let task_url = format!("{orchestrator_url}/tasks/{task_id}");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1500);
-    let mut next_progress = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            return Err("workflow did not complete before the caller deadline".to_owned());
-        }
-        sleep(Duration::from_secs(5)).await;
-        let caller_svid = fetch_workload_token(ORCHESTRATOR_JWT_SVID_AUDIENCE)
-            .await
-            .map_err(|_| "fresh caller JWT-SVID fetch failed during task polling".to_owned())?;
-        let validated_caller = workload_api
-            .validate_jwt_token(ORCHESTRATOR_JWT_SVID_AUDIENCE, caller_svid.as_str())
-            .await
-            .map_err(|_| "fresh caller JWT-SVID validation failed during task polling".to_owned())?;
-        if validated_caller.spiffe_id().to_string() != caller_spiffe_id {
-            return Err("caller SPIFFE ID changed during the workflow".to_owned());
-        }
-        let task: Value = client
-            .get(&task_url)
-            .bearer_auth(caller_svid.as_str())
-            .header("A2A-Version", A2A_VERSION)
-            .header(header::ACCEPT, A2A_CONTENT_TYPE)
-            .send()
-            .await
-            .map_err(|_| "A2A task polling request failed".to_owned())?
-            .error_for_status()
-            .map_err(|_| "Orchestrator rejected A2A task polling".to_owned())?
-            .json()
-            .await
-            .map_err(|_| "Orchestrator A2A task response was malformed".to_owned())?;
-        match task.pointer("/status/state").and_then(Value::as_str) {
-            Some("TASK_STATE_WORKING") => {
-                if tokio::time::Instant::now() >= next_progress {
-                    println!("E2E_A2A_TASK_STATE=TASK_STATE_WORKING");
-                    next_progress = tokio::time::Instant::now() + Duration::from_secs(30);
-                }
-                continue;
-            },
-            Some("TASK_STATE_COMPLETED") => {
-                let summary_text = task
-                    .pointer("/artifacts/0/parts/0/text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "completed A2A task did not contain workflow results".to_owned())?;
-                let summary: Value =
-                    serde_json::from_str(summary_text).map_err(|_| "workflow result was malformed".to_owned())?;
-                if !summary_matches_acceptance(&summary) {
-                    return Err("workflow result did not satisfy acceptance checks".to_owned());
-                }
-                if summary["caller_spiffe_id"] != caller_spiffe_id {
-                    return Err("workflow result caller SPIFFE ID did not match".to_owned());
-                }
-                println!("ACME_AGENT_RESULT={summary}");
-                let trace_document = json!({
-                    "captured_at": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |since| since.as_secs()),
-                    "tokens_captured": capture_tokens(),
-                    "caller": {
-                        "spiffe_id": caller_spiffe_id,
-                        "token_a": root_token_record,
-                        "initial_jwt_svid": caller_svid_record,
-                        "polling_jwt_svid": token_record(caller_svid.as_str()),
-                    },
-                    "orchestrator_summary": summary,
-                });
-                println!("ACME_AGENT_TRACE={trace_document}");
-                return Ok(());
-            },
-            Some("TASK_STATE_FAILED") => {
-                return Err("Orchestrator reported a failed workflow task".to_owned());
-            },
-            _ => return Err("Orchestrator returned an unknown A2A task state".to_owned()),
-        }
-    }
-}
-
 async fn run_mas_acme_agent() -> Result<(), String> {
     let issuer = required_https_url("MAS_SSO_ISSUER")?.trim_end_matches('/').to_owned();
     let assertion_audience = required_https_url("MAS_CLIENT_ASSERTION_AUDIENCE")?;
     let expected_spiffe_id = required_env("MAS_EXPECTED_SPIFFE_ID")?;
     let mas_url = required_https_url("MAS_PUBLIC_URL")?.trim_end_matches('/').to_owned();
     let blueprint_id = required_env("MAS_BLUEPRINT_ID")?;
+    let expected_agent_a_uid = required_env("MAS_EXPECTED_AGENT_A_UID")?;
+    let expected_agent_b_uid = required_env("MAS_EXPECTED_AGENT_B_UID")?;
+    let expected_agent_uids = BTreeSet::from([expected_agent_a_uid, expected_agent_b_uid]);
+    if expected_agent_uids.len() != 2 {
+        return Err("expected Agent A and Agent B UIDs must be distinct".to_owned());
+    }
     let workflow_timeout_seconds = required_positive_seconds("MAS_WORKFLOW_TIMEOUT_SECONDS")?;
     let client = Client::builder()
         .https_only(true)
@@ -938,22 +664,23 @@ async fn run_mas_acme_agent() -> Result<(), String> {
     let mut token_expires_at = tokio::time::Instant::now() + Duration::from_secs(token_lifetime_seconds);
 
     println!("ACME_MAS_SUBMISSION_STARTED spiffe_id={expected_spiffe_id}");
-    let (session_id, workflow_id, state) = run_mas_acceptance_session(
-        &client,
-        &workload_api,
-        &mas_url,
-        &issuer,
-        &assertion_audience,
-        &expected_spiffe_id,
-        &blueprint_id,
+    let mut context = MasAcmeContext {
+        client: &client,
+        workload_api: &workload_api,
+        mas_url: &mas_url,
+        issuer: &issuer,
+        assertion_audience: &assertion_audience,
+        expected_spiffe_id: &expected_spiffe_id,
+        blueprint_id: &blueprint_id,
+        expected_agent_uids: &expected_agent_uids,
         workflow_timeout_seconds,
-        &mut access_token,
-        &mut token_expires_at,
-    )
-    .await?;
+        access_token: &mut access_token,
+        token_expires_at: &mut token_expires_at,
+    };
+    let (session_id, workflow_id, state) = run_mas_acceptance_session(&mut context).await?;
     println!("ACME_MAS_WORKFLOW_COMPLETED workflow_id={workflow_id}");
     trace(
-        "acme-agent",
+        "mas-acme-agent",
         "mas_workflow_completed",
         json!({
             "caller_spiffe_id": expected_spiffe_id,
@@ -966,32 +693,13 @@ async fn run_mas_acme_agent() -> Result<(), String> {
     Ok(())
 }
 
-async fn run_mas_acceptance_session(
-    client: &Client,
-    workload_api: &WorkloadApiClient,
-    mas_url: &str,
-    issuer: &str,
-    assertion_audience: &str,
-    expected_spiffe_id: &str,
-    blueprint_id: &str,
-    workflow_timeout_seconds: u64,
-    access_token: &mut Zeroizing<String>,
-    token_expires_at: &mut tokio::time::Instant,
-) -> Result<(String, String, Value), String> {
-    refresh_mas_workload_token_if_needed(
-        client,
-        workload_api,
-        issuer,
-        assertion_audience,
-        expected_spiffe_id,
-        access_token,
-        token_expires_at,
-    )
-    .await?;
-    let create_response = client
-        .post(format!("{mas_url}/api/sessions/user.session.create"))
-        .bearer_auth(access_token.as_str())
-        .json(&json!({"blueprintId": blueprint_id, "metadata": {}}))
+async fn run_mas_acceptance_session(context: &mut MasAcmeContext<'_>) -> Result<(String, String, Value), String> {
+    context.refresh_workload_token_if_needed().await?;
+    let create_response = context
+        .client
+        .post(format!("{}/api/sessions/user.session.create", context.mas_url))
+        .bearer_auth(context.access_token.as_str())
+        .json(&json!({"blueprintId": context.blueprint_id, "metadata": {}}))
         .send()
         .await
         .map_err(|_| "MAS session creation request failed".to_owned())?;
@@ -1011,19 +719,12 @@ async fn run_mas_acceptance_session(
     println!("ACME_MAS_SESSION_CREATED session_id={session_id}");
 
     let execution_result = async {
-        refresh_mas_workload_token_if_needed(
-            client,
-            workload_api,
-            issuer,
-            assertion_audience,
-            expected_spiffe_id,
-            access_token,
-            token_expires_at,
-        )
-        .await?;
-        let submit_response = client
-            .post(format!("{mas_url}/api/sessions/user.session.submit"))
-            .bearer_auth(access_token.as_str())
+        context.refresh_workload_token_if_needed().await?;
+        let submit_response = context
+            .client
+            .post(format!("{}/api/sessions/user.session.submit", context.mas_url))
+            .bearer_auth(context.access_token.as_str())
+            .header("X-Delegation-Subject-Token", context.access_token.as_str())
             .json(&json!({
                 "sessionId": session_id,
             "inputs": {
@@ -1053,26 +754,18 @@ async fn run_mas_acceptance_session(
             return Err("MAS session submission response changed the session ID".to_owned());
         }
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(workflow_timeout_seconds);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(context.workflow_timeout_seconds);
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err("MAS workflow did not complete before the ACME test deadline".to_owned());
             }
             sleep(Duration::from_secs(2)).await;
-            refresh_mas_workload_token_if_needed(
-                client,
-                workload_api,
-                issuer,
-                assertion_audience,
-                expected_spiffe_id,
-                access_token,
-                token_expires_at,
-            )
-            .await?;
-            let status_response = client
-                .get(format!("{mas_url}/api/sessions/session.status.get"))
+            context.refresh_workload_token_if_needed().await?;
+            let status_response = context
+                .client
+                .get(format!("{}/api/sessions/session.status.get", context.mas_url))
                 .query(&[("sessionId", session_id.as_str())])
-                .bearer_auth(access_token.as_str())
+                .bearer_auth(context.access_token.as_str())
                 .send()
                 .await
                 .map_err(|_| "MAS session status request failed".to_owned())?;
@@ -1096,20 +789,12 @@ async fn run_mas_acceptance_session(
             }
         }
 
-        refresh_mas_workload_token_if_needed(
-            client,
-            workload_api,
-            issuer,
-            assertion_audience,
-            expected_spiffe_id,
-            access_token,
-            token_expires_at,
-        )
-        .await?;
-        let state_response = client
-            .get(format!("{mas_url}/api/sessions/session.state.get"))
+        context.refresh_workload_token_if_needed().await?;
+        let state_response = context
+            .client
+            .get(format!("{}/api/sessions/session.state.get", context.mas_url))
             .query(&[("sessionId", session_id.as_str())])
-            .bearer_auth(access_token.as_str())
+            .bearer_auth(context.access_token.as_str())
             .send()
             .await
             .map_err(|_| "MAS session state request failed".to_owned())?;
@@ -1132,28 +817,34 @@ async fn run_mas_acceptance_session(
             .and_then(|value| value.get("sub_agent_responses"))
             .map(json_collection_len)
             .unwrap_or_default();
+        let successful_agent_uids = mas_state_successful_agent_uids(&state);
+        let successful_dispatch_uids = mas_state_successful_dispatch_uids(&state);
+        let agent_results_successful = mas_state_has_expected_agent_results(&state, context.expected_agent_uids);
         let agent_failure_recorded = mas_state_contains_agent_failure(&state);
-        if delegation_count < 2 || agent_response_count < 2 || agent_failure_recorded {
+        if delegation_count < 2
+            || agent_response_count < 2
+            || !agent_results_successful
+            || agent_failure_recorded
+        {
             return Err(format!(
-                "MAS workflow did not produce successful responses from both Agents (dispatches={delegation_count}, responses={agent_response_count}, failure_recorded={agent_failure_recorded})"
+                "MAS workflow did not produce successful responses from the expected Agents (expected_agents={:?}, dispatches={delegation_count}, responses={agent_response_count}, successful_agents={successful_agent_uids:?}, successful_dispatches={successful_dispatch_uids:?}, failure_recorded={agent_failure_recorded})",
+                context.expected_agent_uids
             ));
         }
+        trace(
+            "mas-acme-agent",
+            "mas_agent_results",
+            json!({
+                "successful_agent_uids": successful_agent_uids,
+                "successful_dispatch_uids": successful_dispatch_uids,
+                "expected_agent_uids": context.expected_agent_uids,
+            }),
+        );
         Ok((workflow_id.to_owned(), state))
     }
     .await;
 
-    let cleanup_result = cleanup_mas_session(
-        client,
-        workload_api,
-        mas_url,
-        issuer,
-        assertion_audience,
-        expected_spiffe_id,
-        &session_id,
-        access_token,
-        token_expires_at,
-    )
-    .await;
+    let cleanup_result = cleanup_mas_session(context, &session_id).await;
     let (workflow_id, state) = match execution_result {
         Ok(result) => result,
         Err(execution_error) => {
@@ -1175,6 +866,49 @@ fn json_collection_len(value: &Value) -> usize {
         .map(Vec::len)
         .or_else(|| value.as_object().map(serde_json::Map::len))
         .unwrap_or_default()
+}
+
+fn mas_state_successful_agent_uids(state: &Value) -> BTreeSet<String> {
+    state
+        .get("turn_observability")
+        .and_then(|value| value.get("sub_agent_responses"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|responses| responses.values())
+        .filter(|response| {
+            response.get("success").and_then(Value::as_bool) == Some(true)
+                && response
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| !content.trim().is_empty())
+        })
+        .filter_map(|response| response.get("agent_uid").and_then(Value::as_str))
+        .filter(|agent_uid| !agent_uid.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn mas_state_successful_dispatch_uids(state: &Value) -> BTreeSet<String> {
+    state
+        .get("turn_observability")
+        .and_then(|value| value.get("delegation_dispatches"))
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|dispatches| dispatches.values())
+        .filter(|dispatch| dispatch.get("success").and_then(Value::as_bool) == Some(true))
+        .filter_map(|dispatch| dispatch.get("target_agent_uid").and_then(Value::as_str))
+        .filter(|agent_uid| !agent_uid.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn mas_state_has_expected_agent_results(state: &Value, expected_agent_uids: &BTreeSet<String>) -> bool {
+    if expected_agent_uids.len() != 2 {
+        return false;
+    }
+    expected_agent_uids.is_subset(&mas_state_successful_agent_uids(state))
+        && expected_agent_uids.is_subset(&mas_state_successful_dispatch_uids(state))
+        && mas_state_successful_agent_uids(state).is_subset(&mas_state_successful_dispatch_uids(state))
 }
 
 fn mas_state_contains_agent_failure(value: &Value) -> bool {
@@ -1205,31 +939,13 @@ fn mas_state_contains_agent_failure(value: &Value) -> bool {
     }
 }
 
-async fn cleanup_mas_session(
-    client: &Client,
-    workload_api: &WorkloadApiClient,
-    mas_url: &str,
-    issuer: &str,
-    assertion_audience: &str,
-    expected_spiffe_id: &str,
-    session_id: &str,
-    access_token: &mut Zeroizing<String>,
-    token_expires_at: &mut tokio::time::Instant,
-) -> Result<(), String> {
-    refresh_mas_workload_token_if_needed(
-        client,
-        workload_api,
-        issuer,
-        assertion_audience,
-        expected_spiffe_id,
-        access_token,
-        token_expires_at,
-    )
-    .await?;
-    let response = client
-        .delete(format!("{mas_url}/api/sessions/session.delete"))
+async fn cleanup_mas_session(context: &mut MasAcmeContext<'_>, session_id: &str) -> Result<(), String> {
+    context.refresh_workload_token_if_needed().await?;
+    let response = context
+        .client
+        .delete(format!("{}/api/sessions/session.delete", context.mas_url))
         .query(&[("sessionId", session_id)])
-        .bearer_auth(access_token.as_str())
+        .bearer_auth(context.access_token.as_str())
         .send()
         .await
         .map_err(|_| "MAS session cleanup request failed".to_owned())?;
@@ -1239,23 +955,23 @@ async fn cleanup_mas_session(
     Ok(())
 }
 
-async fn refresh_mas_workload_token_if_needed(
-    client: &Client,
-    workload_api: &WorkloadApiClient,
-    issuer: &str,
-    assertion_audience: &str,
-    expected_spiffe_id: &str,
-    access_token: &mut Zeroizing<String>,
-    token_expires_at: &mut tokio::time::Instant,
-) -> Result<(), String> {
-    if tokio::time::Instant::now() + Duration::from_secs(15) < *token_expires_at {
-        return Ok(());
+impl MasAcmeContext<'_> {
+    async fn refresh_workload_token_if_needed(&mut self) -> Result<(), String> {
+        if tokio::time::Instant::now() + Duration::from_secs(15) < *self.token_expires_at {
+            return Ok(());
+        }
+        let (renewed_token, lifetime_seconds) = obtain_mas_workload_token(
+            self.client,
+            self.workload_api,
+            self.issuer,
+            self.assertion_audience,
+            self.expected_spiffe_id,
+        )
+        .await?;
+        *self.access_token = renewed_token;
+        *self.token_expires_at = tokio::time::Instant::now() + Duration::from_secs(lifetime_seconds);
+        Ok(())
     }
-    let (renewed_token, lifetime_seconds) =
-        obtain_mas_workload_token(client, workload_api, issuer, assertion_audience, expected_spiffe_id).await?;
-    *access_token = renewed_token;
-    *token_expires_at = tokio::time::Instant::now() + Duration::from_secs(lifetime_seconds);
-    Ok(())
 }
 
 async fn obtain_mas_workload_token(
@@ -1345,16 +1061,6 @@ fn required_positive_seconds(name: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{name} must be a positive integer"))
 }
 
-fn summary_matches_acceptance(summary: &Value) -> bool {
-    summary["agent_a"]["audience"] == "agent-a"
-        && summary["agent_b"]["audience"] == "agent-b"
-        && summary["agent_a"]["root_subject_unchanged"].as_bool() == Some(true)
-        && summary["agent_b"]["root_subject_unchanged"].as_bool() == Some(true)
-        && summary["agent_a"]["internal_headers_absent"].as_bool() == Some(true)
-        && summary["agent_b"]["internal_headers_absent"].as_bool() == Some(true)
-        && summary["revocation_denied_future_acquire"].as_bool() == Some(true)
-}
-
 async fn verify_workload_api() -> Result<(), String> {
     let audience = required_env("WORKLOAD_CHECK_AUDIENCE")?;
     let client = WorkloadApiClient::connect_env()
@@ -1373,21 +1079,10 @@ async fn verify_workload_api() -> Result<(), String> {
     Ok(())
 }
 
-fn orchestrator_config(client: Client) -> Result<OrchestratorConfig, String> {
-    let workflow_id = env::var("POC_WORKFLOW_ID").ok().filter(|value| !value.is_empty());
-    Ok(OrchestratorConfig {
-        subject_verifier: JwtVerifier::from_env("SUBJECT_OAUTH", client)?,
-        praxis_base_url: required_https_url("PRAXIS_BASE_URL")?,
-        target_a_base_url: required_https_url("AGENT_A_PRAXIS_URL")?,
-        target_b_base_url: required_https_url("AGENT_B_PRAXIS_URL")?,
-        target_a_audience: required_env("AGENT_A_OAUTH_AUDIENCE")?,
-        target_b_audience: required_env("AGENT_B_OAUTH_AUDIENCE")?,
-        configured_workflow_id: workflow_id,
-        wait_after_target_a: env::var("WAIT_FOR_SUBJECT_EXPIRY")
-            .map(|value| value == "true")
-            .unwrap_or(true),
-        praxis_jwt_svid_audience: required_env("PRAXIS_JWT_SVID_AUDIENCE")?,
-    })
+async fn fetch_workload_token(audience: &str) -> Result<Zeroizing<String>, ()> {
+    let client = WorkloadApiClient::connect_env().await.map_err(|_| ())?;
+    let token = client.fetch_jwt_token([audience], None).await.map_err(|_| ())?;
+    Ok(Zeroizing::new(token))
 }
 
 fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
@@ -1441,27 +1136,17 @@ async fn health() -> impl IntoResponse {
 }
 
 async fn agent_card(State(state): State<AppState>) -> Response {
-    let (name, description, url) = match &state.role {
-        Role::Orchestrator(_config) => (
-            "ACME Workflow Orchestrator",
-            "Accepts an ACME workflow request and coordinates two delegated A2A agents.",
-            env::var("ORCHESTRATOR_PUBLIC_URL").unwrap_or_else(|_| "https://orchestrator.invalid".to_owned()),
-        ),
-        Role::Agent(config) => (
-            if config.name == "agent-a" { "Agent A" } else { "Agent B" },
-            "Accepts a workflow step through Praxis delegation.",
-            match config.name.as_str() {
-                "agent-a" => env::var("AGENT_A_PUBLIC_URL").unwrap_or_else(|_| "https://agent-a.invalid".to_owned()),
-                _ => env::var("AGENT_B_PUBLIC_URL").unwrap_or_else(|_| "https://agent-b.invalid".to_owned()),
-            },
-        ),
+    let Role::Agent(config) = &state.role;
+    let name = if config.name == "agent-a" { "Agent A" } else { "Agent B" };
+    let description = "Accepts a workflow step through Praxis delegation.";
+    let url = match config.name.as_str() {
+        "agent-a" => env::var("AGENT_A_PUBLIC_URL").unwrap_or_else(|_| "https://agent-a.invalid".to_owned()),
+        _ => env::var("AGENT_B_PUBLIC_URL").unwrap_or_else(|_| "https://agent-b.invalid".to_owned()),
     };
     let mut supported_interfaces =
         vec![json!({"url": url, "protocolBinding": "HTTP+JSON", "protocolVersion": A2A_VERSION})];
-    if matches!(&state.role, Role::Agent(_)) {
-        supported_interfaces
-            .push(json!({"url": format!("{url}/"), "protocolBinding": "JSONRPC", "protocolVersion": A2A_VERSION}));
-    }
+    supported_interfaces
+        .push(json!({"url": format!("{url}/"), "protocolBinding": "JSONRPC", "protocolVersion": A2A_VERSION}));
     let card = json!({
         "name": name,
         "description": description,
@@ -1501,403 +1186,8 @@ async fn send_message(
             "VERSION_NOT_SUPPORTED",
         ));
     }
-    match &state.role {
-        Role::Orchestrator(config) => start_workflow(state.clone(), config.clone(), headers, request).await,
-        Role::Agent(config) => run_agent_step(config, headers, request).await,
-    }
-}
-
-async fn start_workflow(
-    state: AppState,
-    config: Arc<OrchestratorConfig>,
-    headers: HeaderMap,
-    request: A2aRequest,
-) -> Result<Response, ApiError> {
-    if !request
-        .configuration
-        .as_ref()
-        .is_some_and(|configuration| configuration.return_immediately)
-    {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "returnImmediately must be true for this long-running PoC",
-        ));
-    }
-    let caller_spiffe_id = authenticate_caller(&headers).await?;
-    let subject_token = Zeroizing::new(
-        headers
-            .get(SUBJECT_TOKEN_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty())
-            .ok_or(ApiError::new(StatusCode::BAD_REQUEST, "subject token is required"))?
-            .to_owned(),
-    );
-    let root_claims = config.subject_verifier.verify(subject_token.as_str()).await?;
-    let root_subject = root_claims.sub;
-    let expiration = root_claims.exp;
-    let message_text = request
-        .message
-        .parts
-        .iter()
-        .filter_map(|part| part.text.as_deref())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if message_text.trim().is_empty() {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "A2A message must contain text"));
-    }
-    let task_id = Uuid::new_v4().to_string();
-    let context_id = Uuid::new_v4().to_string();
-    let workflow_id = config
-        .configured_workflow_id
-        .clone()
-        .or_else(|| {
-            env::var("POC_WORKFLOW_ID_PREFIX")
-                .ok()
-                .map(|prefix| format!("{prefix}-{task_id}"))
-        })
-        .unwrap_or_else(|| format!("workflow-{task_id}"));
-    let initial_task = make_task(&task_id, &context_id, "TASK_STATE_WORKING", None);
-    state.tasks.write().await.insert(
-        task_id.clone(),
-        TaskRecord {
-            caller_spiffe_id: caller_spiffe_id.clone(),
-            task: initial_task.clone(),
-        },
-    );
-    let task_store = state.tasks.clone();
-    let client = state.client.clone();
-    let caller_spiffe_id = caller_spiffe_id.clone();
-    tokio::spawn(async move {
-        let result = run_delegation_workflow(
-            client,
-            &config,
-            WorkflowInput {
-                workflow_id: &workflow_id,
-                root_subject: &root_subject,
-                caller_spiffe_id: &caller_spiffe_id,
-                subject_exp: expiration,
-                request_text: &message_text,
-            },
-            subject_token,
-        )
-        .await;
-        let final_task = match result {
-            Ok(summary) => make_task(
-                &task_id,
-                &context_id,
-                "TASK_STATE_COMPLETED",
-                Some(vec![A2aArtifact {
-                    artifact_id: "delegation-results".to_owned(),
-                    parts: vec![A2aPartOut {
-                        text: serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_owned()),
-                    }],
-                }]),
-            ),
-            Err(()) => make_task(
-                &task_id,
-                &context_id,
-                "TASK_STATE_FAILED",
-                Some(vec![A2aArtifact {
-                    artifact_id: "delegation-error".to_owned(),
-                    parts: vec![A2aPartOut {
-                        text: "Workflow delegation PoC failed; inspect redacted workload logs.".to_owned(),
-                    }],
-                }]),
-            ),
-        };
-        task_store.write().await.insert(
-            task_id.clone(),
-            TaskRecord {
-                caller_spiffe_id,
-                task: final_task,
-            },
-        );
-    });
-    Ok(json_response(
-        StatusCode::OK,
-        A2A_CONTENT_TYPE,
-        json!({"task": initial_task}),
-    ))
-}
-
-async fn run_delegation_workflow(
-    client: Client,
-    config: &OrchestratorConfig,
-    input: WorkflowInput<'_>,
-    mut subject_token: Zeroizing<String>,
-) -> Result<Value, ()> {
-    let session_id = initiate(&client, config, input.workflow_id, subject_token.as_str()).await?;
-    subject_token.zeroize();
-    let context = WorkflowContext {
-        input,
-        session_id: &session_id,
-    };
-    let workflow_result = execute_workflow_steps(&client, config, &context).await;
-    revoke(&client, config, input.workflow_id, &session_id).await?;
-    let revoke_enforced = acquire_after_revoke(&client, config, input.workflow_id, &session_id).await?;
-    let mut summary = workflow_result?;
-    let Some(summary_object) = summary.as_object_mut() else {
-        return Err(());
-    };
-    summary_object.insert("revocation_denied_future_acquire".to_owned(), json!(revoke_enforced));
-    summary_object.insert("caller_spiffe_id".to_owned(), json!(context.input.caller_spiffe_id));
-    summary_object.insert("a2a_task_state".to_owned(), json!("TASK_STATE_COMPLETED"));
-    if !revoke_enforced {
-        return Err(());
-    }
-    println!("POC_E2E_RESULT={summary}");
-    Ok(summary)
-}
-
-async fn execute_workflow_steps(
-    client: &Client,
-    config: &OrchestratorConfig,
-    context: &WorkflowContext<'_>,
-) -> Result<Value, ()> {
-    let _ = fetch_agent_card(client, config, "agent-a", context).await?;
-    let agent_a = call_target(client, config, "agent-a", context).await?;
-    let root_subject_unchanged_a = agent_a.subject == context.input.root_subject;
-    let mut wait_seconds = 0u64;
-    if config.wait_after_target_a {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| ())?
-            .as_secs();
-        wait_seconds = context.input.subject_exp.saturating_sub(now).saturating_add(2);
-        sleep(Duration::from_secs(wait_seconds)).await;
-    }
-    let _ = fetch_agent_card(client, config, "agent-b", context).await?;
-    let agent_b = call_target(client, config, "agent-b", context).await?;
-    let root_subject_unchanged_b = agent_b.subject == context.input.root_subject;
-    if !agent_a.internal_headers_absent
-        || !agent_b.internal_headers_absent
-        || !root_subject_unchanged_a
-        || !root_subject_unchanged_b
-    {
-        return Err(());
-    }
-    Ok(json!({
-        "workflow_id": context.input.workflow_id,
-        "root_subject": context.input.root_subject,
-        "agent_a": {"audience": agent_a.audience, "expires_at": agent_a.expires_at, "root_subject_unchanged": root_subject_unchanged_a, "internal_headers_absent": agent_a.internal_headers_absent, "subject": agent_a.subject, "delegated_token": agent_a.delegated_token},
-        "agent_b": {"audience": agent_b.audience, "expires_at": agent_b.expires_at, "root_subject_unchanged": root_subject_unchanged_b, "internal_headers_absent": agent_b.internal_headers_absent, "subject": agent_b.subject, "delegated_token": agent_b.delegated_token},
-        "subject_token_expiry_wait_seconds": wait_seconds,
-        "input_message_id_present": true
-    }))
-}
-
-async fn initiate(
-    client: &Client,
-    config: &OrchestratorConfig,
-    workflow_id: &str,
-    subject_token: &str,
-) -> Result<String, ()> {
-    let workload_token = fetch_workload_token(&config.praxis_jwt_svid_audience).await?;
-    let response = client
-        .post(format!("{}/_praxis/delegations/initiate", config.praxis_base_url))
-        .bearer_auth(workload_token.as_str())
-        .header(WORKFLOW_HEADER, workflow_id)
-        .header(TARGETS_HEADER, "agent-a,agent-b")
-        .header(SCOPE_HEADER, "agent.invoke")
-        .header(SUBJECT_TOKEN_HEADER, subject_token)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    let status = response.status();
-    trace(
-        "orchestrator",
-        "praxis_initiate",
-        json!({
-            "workflow_id": workflow_id,
-            "targets": "agent-a,agent-b",
-            "scope": "agent.invoke",
-            "praxis_status": status.as_u16(),
-            "subject_token": token_record(subject_token),
-            "workload_jwt_svid": token_record(workload_token.as_str()),
-        }),
-    );
-    if status != StatusCode::CREATED {
-        return Err(());
-    }
-    response
-        .json::<InitiateResponse>()
-        .await
-        .map(|result| {
-            trace(
-                "orchestrator",
-                "praxis_initiate_session",
-                json!({"delegation_session_id": result.delegation_session_id}),
-            );
-            result.delegation_session_id
-        })
-        .map_err(|_| ())
-}
-
-async fn fetch_agent_card(
-    client: &Client,
-    config: &OrchestratorConfig,
-    target: &str,
-    context: &WorkflowContext<'_>,
-) -> Result<AgentCard, ()> {
-    let base_url = match target {
-        "agent-a" => &config.target_a_base_url,
-        "agent-b" => &config.target_b_base_url,
-        _ => return Err(()),
-    };
-    let workload_token = fetch_workload_token(&config.praxis_jwt_svid_audience).await?;
-    let response = client
-        .get(format!("{base_url}/.well-known/agent-card.json"))
-        .bearer_auth(workload_token.as_str())
-        .header("A2A-Version", A2A_VERSION)
-        .header(WORKFLOW_HEADER, context.input.workflow_id)
-        .header(SESSION_HEADER, context.session_id)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    if !response.status().is_success() {
-        return Err(());
-    }
-    let card = response.json::<AgentCard>().await.map_err(|_| ())?;
-    let interface = card.supported_interfaces.first().ok_or(())?;
-    if interface.protocol_binding != "HTTP+JSON"
-        || interface.protocol_version != A2A_VERSION
-        || !interface.url.starts_with(base_url)
-    {
-        return Err(());
-    }
-    Ok(card)
-}
-
-async fn call_target(
-    client: &Client,
-    config: &OrchestratorConfig,
-    target: &str,
-    context: &WorkflowContext<'_>,
-) -> Result<AgentEvidence, ()> {
-    let base_url = match target {
-        "agent-a" => &config.target_a_base_url,
-        "agent-b" => &config.target_b_base_url,
-        _ => return Err(()),
-    };
-    let workload_token = fetch_workload_token(&config.praxis_jwt_svid_audience).await?;
-    let request_body = json!({
-        "message": {
-            "messageId": Uuid::new_v4().to_string(),
-            "role": "ROLE_USER",
-            "parts": [{"text": context.input.request_text}]
-        },
-        "configuration": {"acceptedOutputModes": ["application/json"]}
-    });
-    let response = client
-        .post(format!("{base_url}/message:send"))
-        .bearer_auth(workload_token.as_str())
-        .header(header::CONTENT_TYPE, A2A_CONTENT_TYPE)
-        .header("A2A-Version", A2A_VERSION)
-        .header(WORKFLOW_HEADER, context.input.workflow_id)
-        .header(SESSION_HEADER, context.session_id)
-        .json(&request_body)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    trace(
-        "orchestrator",
-        "praxis_acquire_and_proxy",
-        json!({
-            "target": target,
-            "workflow_id": context.input.workflow_id,
-            "delegation_session_id": context.session_id,
-            "praxis_status": response.status().as_u16(),
-            "workload_jwt_svid": token_record(workload_token.as_str()),
-        }),
-    );
-    if !response.status().is_success() {
-        return Err(());
-    }
-    let value: Value = response.json().await.map_err(|_| ())?;
-    let task = value.get("task").ok_or(())?;
-    if task.pointer("/status/state").and_then(Value::as_str) != Some("TASK_STATE_COMPLETED") {
-        return Err(());
-    }
-    let artifact_text = task
-        .pointer("/artifacts/0/parts/0/text")
-        .and_then(Value::as_str)
-        .ok_or(())?;
-    let evidence: AgentEvidence = serde_json::from_str(artifact_text).map_err(|_| ())?;
-    let expected_audience = match target {
-        "agent-a" => &config.target_a_audience,
-        "agent-b" => &config.target_b_audience,
-        _ => return Err(()),
-    };
-    if &evidence.audience != expected_audience {
-        return Err(());
-    }
-    Ok(evidence)
-}
-
-async fn revoke(client: &Client, config: &OrchestratorConfig, workflow_id: &str, session_id: &str) -> Result<(), ()> {
-    let workload_token = fetch_workload_token(&config.praxis_jwt_svid_audience).await?;
-    let response = client
-        .post(format!("{}/_praxis/delegations/revoke", config.praxis_base_url))
-        .bearer_auth(workload_token.as_str())
-        .header(WORKFLOW_HEADER, workflow_id)
-        .header(SESSION_HEADER, session_id)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    trace(
-        "orchestrator",
-        "praxis_revoke",
-        json!({
-            "workflow_id": workflow_id,
-            "delegation_session_id": session_id,
-            "praxis_status": response.status().as_u16(),
-        }),
-    );
-    if response.status() == StatusCode::NO_CONTENT {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
-async fn acquire_after_revoke(
-    client: &Client,
-    config: &OrchestratorConfig,
-    workflow_id: &str,
-    session_id: &str,
-) -> Result<bool, ()> {
-    let workload_token = fetch_workload_token(&config.praxis_jwt_svid_audience).await?;
-    let response = client
-        .get(format!(
-            "{}/agent-a/.well-known/agent-card.json",
-            config.praxis_base_url
-        ))
-        .bearer_auth(workload_token.as_str())
-        .header("A2A-Version", A2A_VERSION)
-        .header(WORKFLOW_HEADER, workflow_id)
-        .header(SESSION_HEADER, session_id)
-        .send()
-        .await
-        .map_err(|_| ())?;
-    let denied = response.status() == StatusCode::FORBIDDEN;
-    trace(
-        "orchestrator",
-        "praxis_acquire_after_revoke",
-        json!({
-            "workflow_id": workflow_id,
-            "delegation_session_id": session_id,
-            "praxis_status": response.status().as_u16(),
-            "expected_status": 403,
-            "revocation_enforced": denied,
-        }),
-    );
-    Ok(denied)
-}
-
-async fn fetch_workload_token(audience: &str) -> Result<Zeroizing<String>, ()> {
-    let client = WorkloadApiClient::connect_env().await.map_err(|_| ())?;
-    let token = client.fetch_jwt_token([audience], None).await.map_err(|_| ())?;
-    Ok(Zeroizing::new(token))
+    let Role::Agent(config) = &state.role;
+    run_agent_step(config, headers, request).await
 }
 
 async fn run_agent_step(config: &AgentConfig, headers: HeaderMap, request: A2aRequest) -> Result<Response, ApiError> {
@@ -2072,43 +1362,6 @@ fn bearer_token(headers: &HeaderMap) -> Result<Zeroizing<String>, ApiError> {
     Ok(Zeroizing::new(token.to_owned()))
 }
 
-async fn get_task(
-    State(state): State<AppState>,
-    Path(task_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let Role::Orchestrator(_) = &state.role else {
-        return Err(ApiError::with_reason(
-            StatusCode::NOT_FOUND,
-            "task not found",
-            "TASK_NOT_FOUND",
-        ));
-    };
-    if headers.get("A2A-Version").and_then(|value| value.to_str().ok()) != Some(A2A_VERSION) {
-        return Err(ApiError::with_reason(
-            StatusCode::BAD_REQUEST,
-            "unsupported A2A version",
-            "VERSION_NOT_SUPPORTED",
-        ));
-    }
-    let caller_spiffe_id = authenticate_caller(&headers).await?;
-    let tasks = state.tasks.read().await;
-    let record = tasks.get(&task_id).ok_or(ApiError::with_reason(
-        StatusCode::NOT_FOUND,
-        "task not found",
-        "TASK_NOT_FOUND",
-    ))?;
-    if !record.caller_spiffe_id.is_empty() && record.caller_spiffe_id != caller_spiffe_id {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "task belongs to another caller"));
-    }
-    Ok(json_response(StatusCode::OK, A2A_CONTENT_TYPE, record.task.clone()))
-}
-
-async fn authenticate_caller(headers: &HeaderMap) -> Result<String, ApiError> {
-    let token = bearer_token(headers)?;
-    validate_workload_jwt_svid(token.as_str(), ORCHESTRATOR_JWT_SVID_AUDIENCE).await
-}
-
 async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: axum::extract::Request) -> Response {
     let path = request.uri().path();
     if path.ends_with("/.well-known/agent-card.json") && request.method() == axum::http::Method::GET {
@@ -2126,10 +1379,7 @@ async fn fallback(State(state): State<AppState>, headers: HeaderMap, request: ax
         Err(_) => return ApiError::new(StatusCode::BAD_REQUEST, "invalid A2A request").into_response(),
     };
     if value.get("jsonrpc").is_some() {
-        if matches!(&state.role, Role::Agent(_)) {
-            return handle_json_rpc(State(state), headers, value).await;
-        }
-        return ApiError::new(StatusCode::BAD_REQUEST, "JSON-RPC is supported only by A2A agents").into_response();
+        return handle_json_rpc(State(state), headers, value).await;
     }
     let request: A2aRequest = match serde_json::from_value(value) {
         Ok(request) => request,
@@ -2157,20 +1407,6 @@ async fn handle_json_rpc(State(state): State<AppState>, headers: HeaderMap, valu
                 Err(_) => return jsonrpc_error(request.id, -32602, "invalid SendMessage params", Value::Null),
             };
             match send_message(State(state), headers, Json(message)).await {
-                Ok(response) => jsonrpc_wrap_response(request.id, response).await,
-                Err(error) => jsonrpc_error(
-                    request.id,
-                    -32000,
-                    error.message,
-                    json!({"status": error.status.as_u16(), "reason": error.reason}),
-                ),
-            }
-        },
-        "GetTask" => {
-            let Some(task_id) = request.params.get("id").and_then(Value::as_str) else {
-                return jsonrpc_error(request.id, -32602, "GetTask params require an id", Value::Null);
-            };
-            match get_task(State(state), Path(task_id.to_owned()), headers).await {
                 Ok(response) => jsonrpc_wrap_response(request.id, response).await,
                 Err(error) => jsonrpc_error(
                     request.id,
@@ -2221,19 +1457,6 @@ fn jsonrpc_error(id: Value, code: i64, message: &str, data: Value) -> Response {
     )
 }
 
-fn make_task(task_id: &str, context_id: &str, state: &str, artifacts: Option<Vec<A2aArtifact>>) -> Value {
-    serde_json::to_value(A2aTask {
-        id: task_id.to_owned(),
-        context_id: context_id.to_owned(),
-        status: A2aTaskStatus {
-            state: state.to_owned(),
-            message: None,
-        },
-        artifacts,
-    })
-    .unwrap_or_else(|_| json!({"id": task_id, "contextId": context_id, "status": {"state": "TASK_STATE_FAILED"}}))
-}
-
 fn json_response(status: StatusCode, content_type: &str, body: Value) -> Response {
     let mut response = (status, Json(body)).into_response();
     if let Ok(value) = HeaderValue::from_str(content_type) {
@@ -2272,6 +1495,66 @@ mod tests {
             }
         });
         assert!(!mas_state_contains_agent_failure(&successful_state));
+    }
+
+    #[test]
+    fn mas_agent_acceptance_requires_the_expected_successful_agent_results_and_dispatches() {
+        let successful_state = json!({
+            "turn_observability": {
+                "delegation_dispatches": {
+                    "task-a": {"target_agent_uid": "agent_a", "success": true},
+                    "task-b": {"target_agent_uid": "agent_b", "success": true}
+                },
+                "sub_agent_responses": {
+                    "task-a": {"agent_uid": "agent_a", "success": true, "content": "Agent A completed."},
+                    "task-b": {"agent_uid": "agent_b", "success": true, "content": "Agent B completed."}
+                }
+            }
+        });
+        let repeated_agent_state = json!({
+            "turn_observability": {
+                "delegation_dispatches": {
+                    "task-a": {"target_agent_uid": "agent_a", "success": true}
+                },
+                "sub_agent_responses": {
+                    "task-a": {"agent_uid": "agent_a", "success": true, "content": "First response."},
+                    "task-b": {"agent_uid": "agent_a", "success": true, "content": "Second response."}
+                }
+            }
+        });
+        let unexpected_agent_state = json!({
+            "turn_observability": {
+                "delegation_dispatches": {
+                    "task-a": {"target_agent_uid": "agent_a", "success": true},
+                    "task-c": {"target_agent_uid": "agent_c", "success": true}
+                },
+                "sub_agent_responses": {
+                    "task-a": {"agent_uid": "agent_a", "success": true, "content": "Agent A completed."},
+                    "task-c": {"agent_uid": "agent_c", "success": true, "content": "Unexpected Agent completed."}
+                }
+            }
+        });
+        let expected_agent_uids = BTreeSet::from(["agent_a".to_owned(), "agent_b".to_owned()]);
+
+        let successful_agents = mas_state_successful_agent_uids(&successful_state);
+        let successful_dispatches = mas_state_successful_dispatch_uids(&successful_state);
+        assert!(successful_agents.len() >= 2);
+        assert!(successful_agents.is_subset(&successful_dispatches));
+        assert!(mas_state_has_expected_agent_results(
+            &successful_state,
+            &expected_agent_uids
+        ));
+
+        let repeated_agent_uids = mas_state_successful_agent_uids(&repeated_agent_state);
+        assert!(repeated_agent_uids.len() < 2);
+        assert!(!mas_state_has_expected_agent_results(
+            &repeated_agent_state,
+            &expected_agent_uids
+        ));
+        assert!(!mas_state_has_expected_agent_results(
+            &unexpected_agent_state,
+            &expected_agent_uids
+        ));
     }
 
     #[test]

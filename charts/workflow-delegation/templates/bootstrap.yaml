@@ -10,7 +10,7 @@ metadata:
 data:
   realm.json: |
     {{- tpl (.Files.Get "files/realm.json") . | nindent 4 }}
-  {{- if empty .Values.mas.identity.issuerUri }}
+  {{- if .Values.mas.enabled }}
   acme-client.json: |
     {
       "clientId": "acme-agent-workload",
@@ -28,7 +28,7 @@ data:
         "protocol": "openid-connect",
         "protocolMapper": "oidc-audience-mapper",
         "config": {
-          "included.client.audience": "{{ default .Values.rhbk.requesterClientId .Values.mas.identity.audience }}",
+          "included.client.audience": "{{ default .Values.rhbk.requesterClientId .Values.mas.test.apiAudience }}",
           "access.token.claim": "true",
           "id.token.claim": "false"
         }
@@ -88,7 +88,7 @@ spec:
             - name: REALM_OWNER
               value: {{ printf "%s/%s" .Release.Namespace .Release.Name | quote }}
             - name: ACME_CLIENT_BOOTSTRAP_ENABLED
-              value: {{ empty .Values.mas.identity.issuerUri | quote }}
+              value: {{ .Values.mas.enabled | quote }}
             {{- range $name, $key := dict "ADMIN_USERNAME" .Values.rhbk.bootstrap.usernameKey "ADMIN_PASSWORD" .Values.rhbk.bootstrap.passwordKey }}
             - name: {{ $name }}
               valueFrom:

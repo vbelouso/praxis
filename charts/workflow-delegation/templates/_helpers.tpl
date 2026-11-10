@@ -9,9 +9,6 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- define "wd.praxisHost" -}}
 {{- default (printf "%s-praxis-%s.%s" (include "wd.name" .) .Release.Namespace .Values.appsDomain) .Values.route.praxisHost -}}
 {{- end -}}
-{{- define "wd.orchestratorHost" -}}
-{{- default (printf "%s-orchestrator-%s.%s" (include "wd.name" .) .Release.Namespace .Values.appsDomain) .Values.route.orchestratorHost -}}
-{{- end -}}
 {{- define "wd.masHost" -}}
 {{- default (printf "%s-mas-%s.%s" (include "wd.name" .) .Release.Namespace .Values.appsDomain) .Values.route.masHost -}}
 {{- end -}}

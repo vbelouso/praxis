@@ -1,5 +1,7 @@
 # Stage A Workflow Delegation Validation
 
+> Historical report: this validation covers the retired Rust Orchestrator flow from 8 November 2026. It does not verify the current MAS-only architecture or MAS-to-Praxis delegation integration. Refer to the [current implementation plan](docs/IMPLEMENTATION.md) for status and remaining verification.
+
 Date: 8 November 2026.
 
 **Result: Stage A passed against the connected OpenShift cluster.** The stock Helm test completed successfully on release `workflow`, revision 8, at `2026-11-08T13:28:10Z`.

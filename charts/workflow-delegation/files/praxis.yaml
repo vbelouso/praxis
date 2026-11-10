@@ -26,6 +26,11 @@ filter_chains:
 
       - filter: access_log
 
+      {{ if and .Values.mas.enabled .Values.mas.delegation.enabled }}
+      - filter: policy
+        config_path: /etc/praxis/ppe-api-key-policy.yaml
+      {{ end }}
+
       - filter: router
         routes:
           - path_prefix: "/_praxis/delegations/"
@@ -36,14 +41,25 @@ filter_chains:
             cluster: agent-b
 
       - filter: workflow_delegation
+        {{ if .Values.mas.enableSpiffe }}
         workload_auth:
           jwt_svid_audience: "{{ .Values.spiffe.audience }}"
+        {{ end }}
         token_url: "{{ include "wd.issuer" . }}/protocol/openid-connect/token"
         introspection_url: "{{ include "wd.issuer" . }}/protocol/openid-connect/token/introspect"
         requester_client_id: "{{ .Values.rhbk.requesterClientId }}"
         requester_client_assertion_audience: "{{ include "wd.issuer" . }}"
         continuation_audience: "{{ .Values.rhbk.requesterClientId }}"
         test_only_in_memory_storage: true
+        authenticated_identity_namespace: {{ .Values.mas.delegation.identityNamespace | quote }}
+        principal_policy:
+          initiators:
+            - {{ .Values.mas.delegation.apiPrincipal | quote }}
+          executors:
+            - {{ .Values.mas.delegation.workerPrincipal | quote }}
+          revokers:
+            - {{ .Values.mas.delegation.apiPrincipal | quote }}
+            - {{ .Values.mas.delegation.workerPrincipal | quote }}
         session_header: x-workflow-delegation-session
         workflow_id_header: x-workflow-id
         subject_token_header: x-workflow-subject-token

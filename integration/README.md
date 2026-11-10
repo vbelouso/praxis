@@ -1,6 +1,6 @@
 # Local Praxis Integration
 
-This guide covers building and running the standard Praxis binary with the extension. Supply existing RHBK and SPIFFE endpoints in the local configuration. For a complete cluster demo, refer to the [OpenShift demo guide](../demo/openshift/README.md).
+This guide covers building and running the standard Praxis binary with the extension. Supply existing RHBK and SPIFFE endpoints, a PPE API-key identity policy, and stable API/Worker subjects in the local configuration. For a complete cluster demo, refer to the [OpenShift demo guide](../demo/openshift/README.md).
 
 Praxis Workflow Delegation uses the standard [external-filter auto-discovery mechanism](https://github.com/praxis-proxy/praxis/blob/1de023cba3fee967f828c9ff35f27596f8f6792c/docs/filters/extensions.md). The supported source build is Praxis 0.7.4 at the revision recorded in [upstream-revision.txt](upstream-revision.txt). Compatibility with other releases requires validation.
 
@@ -109,7 +109,9 @@ Protect credential writes and coordinate refresh-token rotation for each session
 
 ## Configuring the Pipeline
 
-Place `workflow_delegation` after the router and before load balancing. Routing selects the target cluster before delegation policy runs. Route the control paths through the same chain. Refer to [workflow-delegation.yaml](workflow-delegation.yaml) for the configuration shape.
+Place the PPE `policy` filter before routing and `workflow_delegation` after the router but before load balancing. Routing selects the target cluster before delegation policy runs. Route the control paths through the same chain. The example expects `/etc/praxis/ppe-api-key-policy.yaml` and the identity file referenced by that policy to be mounted into the Praxis container. The policy must resolve the distinct MAS API and Worker keys to the configured subjects in `authenticated_identity_namespace`.
+
+The example selects PPE authentication for lifecycle operations. The optional MAS Worker SPIFFE proxy profile sets `workload_auth.jwt_svid_audience`; caller SVID validation authenticates the proxy request but does not grant INITIATE, ACQUIRE, or REVOKE permission. The chart rejects enabling that profile together with `mas.delegation.enabled`.
 
 The extension crate includes HTTP pipeline tests for credential injection, header removal, revocation, and unauthenticated requests. The Python smoke test verifies filter auto-discovery in the standard Praxis executable.
 

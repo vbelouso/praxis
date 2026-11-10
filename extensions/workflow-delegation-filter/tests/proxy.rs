@@ -11,7 +11,7 @@ mod tests {
     };
 
     #[test]
-    fn workflow_delegation_rejects_requests_without_jwt_svid() -> Result<(), Box<dyn std::error::Error>> {
+    fn workflow_delegation_rejects_requests_without_ppe_identity() -> Result<(), Box<dyn std::error::Error>> {
         let backend = start_backend_with_shutdown("must-not-receive-unauthenticated-work");
         let proxy_port = free_port();
         let yaml = format!(
@@ -32,7 +32,7 @@ mod tests {
         assert_eq!(
             parse_status(&response),
             401,
-            "request without a JWT-SVID must be denied"
+            "request without a PPE-authenticated principal must be denied"
         );
         Ok(())
     }

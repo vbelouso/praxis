@@ -4,16 +4,27 @@ images:
   app: quay.io/acme/workflow-delegation-a2a:<app-commit-sha>
 imagePullSecrets: []
 
-# Enable only to deploy the separate Rust demonstration Orchestrator.
-demo:
-  rustOrchestrator:
-    enabled: false
-
 # This chart includes the real MAS API, worker, and local execution
 # dependencies in its Helm acceptance test.
 mas:
   enabled: true
+  # Enable only after provisioning these Secrets. The key directory contains
+  # SHA-256 indexes mapped to mas-api and mas-worker; service keys use the
+  # matching API and Worker fields and have the configured `mas_` prefix.
+  delegation:
+    enabled: true
+    identityNamespace: mas
+    apiPrincipal: mas-api
+    workerPrincipal: mas-worker
+    identityKeyDirectory:
+      secretName: mas-api-key-directory
+      secretKey: keys.yaml
+    serviceKeys:
+      secretName: mas-service-keys
+      apiKey: api-key
+      workerKey: worker-key
   # For Console login, set identity.issuerUri to the Console SSO realm.
+  # ACME client provisioning and its token endpoint remain tied to internal RHBK.
   # For stage: https://sso.stage.redhat.com/auth/realms/redhat-external
   # identity.audience: "" preserves the upstream MAS audience setting.
   # Enable the ACME-to-MAS session acceptance test with `helm test`.
@@ -21,8 +32,13 @@ mas:
   test:
     enabled: false
     blueprintId: ""
-    # Configure the federated client in the issuer selected by identity.issuerUri.
-    # The chart can create it only in its own RHBK realm.
+    # Must match the Agent A and Agent B node UIDs in the selected blueprint.
+    expectedAgentAUid: agent_a
+    expectedAgentBUid: agent_b
+    # The ACME access token is issued by the chart's internal RHBK realm.
+    # Set apiAudience only if that MAS API uses a custom RHBK audience.
+    apiAudience: ""
+    # clientAssertionAudience defaults to the internal RHBK realm issuer.
     clientAssertionAudience: ""
   images:
     api: quay.io/redhat-services-prod/mas-tenant/mas-api:<mas-image-tag>

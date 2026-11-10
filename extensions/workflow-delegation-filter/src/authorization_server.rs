@@ -62,6 +62,13 @@ pub struct TargetCredentialRequest {
 /// Standard OAuth operations required by a workflow delegation manager.
 #[async_trait]
 pub trait AuthorizationServer: Send + Sync {
+    /// Introspect an active initiating token without creating renewable authorization.
+    async fn inspect_subject(
+        &self,
+        client: &SubRequestClient,
+        initiating_access_token: SecretString,
+    ) -> Result<String, AuthorizationError>;
+
     /// Introspect and exchange the initiating token for renewable authorization.
     async fn establish_delegation(
         &self,

@@ -9,6 +9,45 @@ use http::{HeaderValue, header::InvalidHeaderValue};
 use secrecy::{ExposeSecret as _, SecretString};
 use zeroize::Zeroizing;
 
+/// Stable, authentication-provider-neutral identity for a caller.
+///
+/// The namespace identifies the trusted authentication domain. The subject
+/// identifies the principal within that domain.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct PrincipalId {
+    /// Trusted authentication domain attached by the configured adapter.
+    namespace: String,
+    /// Stable subject within the namespace.
+    subject: String,
+}
+
+impl PrincipalId {
+    /// Create a principal from its trusted authentication namespace and subject.
+    #[must_use]
+    pub fn new<Namespace, Subject>(namespace: Namespace, subject: Subject) -> Self
+    where
+        Namespace: Into<String>,
+        Subject: Into<String>,
+    {
+        Self {
+            namespace: namespace.into(),
+            subject: subject.into(),
+        }
+    }
+
+    /// Return the trusted authentication namespace.
+    #[must_use]
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    /// Return the stable subject identifier.
+    #[must_use]
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+}
+
 /// Opaque reference to a workflow delegation session.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DelegationSessionId(String);
@@ -53,14 +92,18 @@ pub enum DelegationStatus {
 /// Metadata for a long-running workflow delegation session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DelegationSession {
-    /// Opaque session reference returned to the orchestrator.
+    /// Opaque session reference returned to the initiating service.
     pub id: DelegationSessionId,
     /// Workflow correlation identifier bound at initialization.
     pub workflow_id: String,
     /// Immutable subject returned by authorization-server introspection.
     pub root_subject: String,
-    /// Immutable workload principal established from a validated JWT-SVID.
-    pub bound_spiffe_id: String,
+    /// Principal that established the delegation.
+    pub initiator_principal: PrincipalId,
+    /// Principals permitted to acquire target credentials.
+    pub executor_principals: Vec<PrincipalId>,
+    /// Principals permitted to revoke the delegation.
+    pub revoker_principals: Vec<PrincipalId>,
     /// Lifecycle status.
     pub status: DelegationStatus,
     /// Praxis-local authorization ceiling established at INITIATE.

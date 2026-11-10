@@ -1,6 +1,6 @@
 # OpenShift Workflow Delegation Demo
 
-The full demo runs Praxis, an Orchestrator, Agent A, Agent B, and an ACME initiating caller. It uses SPIFFE workload identities and RHBK for exchange and renewable authorization. The caller verifies that a downstream operation succeeds after the initiating token expires and that revocation denies later use.
+The full demo runs Praxis, MAS as the workflow orchestrator, Agent A, Agent B, and an ACME-to-MAS acceptance caller. The chart does not deploy a separate Rust Orchestrator. The ACME caller uses SPIFFE workload identity to obtain an internal RHBK access token, submits it as the MAS caller credential, and includes it separately in the proposed subject-token header. The current MAS baseline ignores that header and does not initiate Praxis delegation.
 
 ## Install the Demo
 
@@ -26,22 +26,21 @@ demo/openshift/scripts/run-e2e.sh /path/to/workflow-values.yaml
 
 Set `HELM_RELEASE`, `E2E_NAMESPACE`, and `E2E_CONTEXT` to select another destination. The wrapper upgrades all components enabled in the values file before running `helm test`. The chart setup hook discovers existing services and waits for missing dependencies to become ready in the same Helm invocation.
 
-The chart gives Token_A a 120-second lifetime and execution credentials a 45-second lifetime by default. The acceptance Job obtains Token_A, starts the asynchronous workflow through the Orchestrator, and fails if lifecycle checks fail.
+The acceptance Job obtains an internal RHBK access token through federation and submits the configured workflow through MAS. It includes the token in `X-Delegation-Subject-Token` and fails if MAS does not report workflow completion. This is a proposed header contract; the current MAS baseline ignores the header and does not implement the delegation lifecycle. The chart also uses a mutable MAS image. The acceptance flow does not verify Praxis INITIATE, ACQUIRE, target claims, token renewal, or REVOKE. Refer to the [implementation plan](../../docs/IMPLEMENTATION.md) for the remaining MAS implementation, image, live-token, and external Console caller gates.
 
-## Collect and Verify Evidence
+For PPE lifecycle authentication, enable `mas.delegation` and provision its external API-key directory and service-key Secrets. `mas.enableSpiffe` instead enables the optional Worker proxy compatibility path, where caller SVID validation does not authorize INITIATE, ACQUIRE, or REVOKE. The chart rejects enabling both profiles together.
 
-After a successful run, collect per-workload logs and structured evidence:
+## Collect Evidence
+
+After a successful run, collect the MAS acceptance Job, Praxis, and Agent logs:
 
 ```sh
 python3 demo/openshift/scripts/collect-evidence.py \
 --release workflow --namespace workflow-delegation
-python3 demo/openshift/scripts/verify-run.py
 ```
 
-When using a custom `rhbk.requesterClientId`, pass the same value to the verifier with `--requester-client-id`.
+The collector creates owner-only files under `demo/openshift/evidence` and does not export Kubernetes Secrets. It records the MAS workflow completion marker and structured workload traces. Raw token capture defaults to `false`. The legacy `verify-run.py` analyzes archived evidence from the retired Rust Orchestrator flow and is not a verifier for the current MAS acceptance Job.
 
-The collector creates owner-only files under `demo/openshift/evidence` and does not export Kubernetes Secrets. Raw token capture defaults to `false`. The verifier reports unavailable signature checks when raw tokens are absent.
+For diagnostic token capture, set `test.captureTokens=true`, upgrade the release, repeat acceptance, and collect evidence. The logs can contain Bearer credentials; restrict and delete them after analysis. The archived verifier applies only to the retired Rust Orchestrator evidence format.
 
-For an isolated signature-verification run, set `test.captureTokens=true`, upgrade the release, repeat acceptance, and collect evidence. These logs contain Bearer credentials; restrict and delete them after analysis. Signature verification requires the Python `cryptography` package.
-
-The [recorded integration results](integration-results.md) describe an earlier live run. They do not establish that the current Helm installation has passed a live cluster run. Refer to the chart guide for troubleshooting and cleanup.
+The [Stage A validation report](../../stage-a-validation.md) documents an earlier live run of the retired Rust Orchestrator flow. It does not establish that the current MAS-only deployment has passed a live cluster run. Refer to the chart guide for troubleshooting and cleanup.

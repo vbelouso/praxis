@@ -3,24 +3,34 @@
 
 //! HTTP lifecycle endpoints and downstream credential injection.
 
-use std::{collections::HashMap, sync::OnceLock, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, header};
 use praxis_core::subrequest::{SubRequestClient, SubRequestConnector};
 use praxis_filter::{
-    FilterAction, FilterError, HttpFilter, HttpFilterContext, Rejection, TerminalResponse, parse_filter_config,
+    AuthenticatedIdentity, FilterAction, FilterError, HttpFilter, HttpFilterContext, Rejection, TerminalResponse,
+    parse_filter_config,
 };
 use secrecy::SecretString;
 use serde::Deserialize;
 
 use crate::{
     authorization_server::AuthorizationServer,
-    manager::{AcquireRequest, DelegationError, DelegationManager, InitiateRequest, RevokeRequest, TargetPolicy},
+    manager::{
+        AcquireRequest, DelegationError, DelegationManager, InitiateRequest, PrincipalPolicy, RecoverRequest,
+        RevokeRequest, TargetPolicy,
+    },
     rhbk::RhbkAuthorizationServer,
-    session::DelegationSessionId,
+    session::{DelegationSessionId, PrincipalId},
     store::in_memory_stores,
-    workload_auth::{AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, WorkloadAuthError, WorkloadAuthenticator},
+    workload_auth::{
+        SpiffeWorkloadApiAuthenticator, SpiffeWorkloadApiTokenProvider, WorkloadTokenError, WorkloadTokenProvider,
+    },
 };
 
 /// Maximum accepted workflow and session identifier length.
@@ -37,13 +47,11 @@ const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DelegationConfig {
-    /// JWT-SVID authentication configuration.
-    workload_auth: WorkloadAuthConfig,
     /// HTTPS OAuth token endpoint.
     token_url: String,
     /// HTTPS OAuth token introspection endpoint.
     introspection_url: String,
-    /// Orchestrator confidential OAuth client used by the extension.
+    /// Praxis confidential OAuth client used by the extension.
     requester_client_id: String,
     /// Environment variable containing that client's OAuth secret.
     requester_client_secret_env: Option<String>,
@@ -53,6 +61,15 @@ struct DelegationConfig {
     continuation_audience: String,
     /// Explicit acknowledgement that the in-memory `PoC` stores lose state on restart.
     test_only_in_memory_storage: bool,
+    /// Trusted namespace paired with PPE's subject-only identity projection.
+    #[serde(default)]
+    authenticated_identity_namespace: Option<String>,
+    /// Operation-specific principals authorized to use the delegation API.
+    #[serde(default)]
+    principal_policy: PrincipalPolicyConfig,
+    /// Optional inbound JWT-SVID authentication for the MAS proxy compatibility profile.
+    #[serde(default)]
+    workload_auth: Option<WorkloadAuthConfig>,
     /// Target cluster policy with OAuth audiences and Praxis-local scopes.
     targets: Vec<TargetConfig>,
     /// Request header carrying the opaque session reference.
@@ -73,6 +90,9 @@ struct DelegationConfig {
     /// Path that accepts INITIATE requests.
     #[serde(default = "default_initiate_path")]
     initiate_path: String,
+    /// Path that recovers an existing INITIATE reference.
+    #[serde(default = "default_recover_path")]
+    recover_path: String,
     /// Path that accepts REVOKE requests.
     #[serde(default = "default_revoke_path")]
     revoke_path: String,
@@ -84,12 +104,70 @@ struct DelegationConfig {
     max_token_lifetime_seconds: u64,
 }
 
-/// Workload authentication settings.
+/// Optional inbound workload-authentication settings.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorkloadAuthConfig {
-    /// Exact JWT-SVID audience accepted by this extension.
+    /// Exact audience accepted for caller JWT-SVIDs.
     jwt_svid_audience: String,
+}
+
+/// Authentication principals assigned to each delegation operation.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrincipalPolicyConfig {
+    /// PPE subjects permitted to initiate a delegation.
+    #[serde(default)]
+    initiators: Vec<String>,
+    /// PPE subjects permitted to acquire target tokens.
+    #[serde(default)]
+    executors: Vec<String>,
+    /// PPE subjects permitted to revoke a delegation.
+    #[serde(default)]
+    revokers: Vec<String>,
+}
+
+/// Build the operation policy from a trusted PPE identity namespace.
+fn build_principal_policy(
+    namespace: Option<&str>,
+    config: PrincipalPolicyConfig,
+) -> Result<PrincipalPolicy, FilterError> {
+    if config.initiators.is_empty() || config.executors.is_empty() || config.revokers.is_empty() {
+        return Err("workflow_delegation: principal_policy requires initiators, executors, and revokers".into());
+    }
+    let Some(namespace) = namespace else {
+        return Err("workflow_delegation: authenticated_identity_namespace is required for principal_policy".into());
+    };
+    let policy = PrincipalPolicy::new(
+        principal_ids(namespace, "initiators", config.initiators)?,
+        principal_ids(namespace, "executors", config.executors)?,
+        principal_ids(namespace, "revokers", config.revokers)?,
+    );
+    policy.validate().map_err(|_error| -> FilterError {
+        "workflow_delegation: principal_policy contains invalid operation principals".into()
+    })?;
+    Ok(policy)
+}
+
+/// Validate and namespace the configured subject IDs for one operation.
+fn principal_ids(namespace: &str, field: &str, subjects: Vec<String>) -> Result<Vec<PrincipalId>, FilterError> {
+    let distinct: HashSet<&str> = subjects.iter().map(String::as_str).collect();
+    if subjects.len() != distinct.len()
+        || subjects.iter().any(|subject| {
+            subject.is_empty()
+                || subject.trim() != subject
+                || subject.len() > MAX_CONTEXT_VALUE_BYTES
+                || subject.bytes().any(|byte| byte.is_ascii_whitespace())
+        })
+    {
+        return Err(
+            format!("workflow_delegation: principal_policy.{field} contains an invalid or duplicate subject").into(),
+        );
+    }
+    Ok(subjects
+        .into_iter()
+        .map(|subject| PrincipalId::new(namespace.to_owned(), subject))
+        .collect())
 }
 
 /// Per-target OAuth policy.
@@ -121,10 +199,12 @@ pub struct WorkflowDelegationFilter {
     client: OnceLock<SubRequestClient>,
     /// Manager that implements the lifecycle and storage policy.
     manager: DelegationManager,
-    /// Workload credential validator.
-    workload_authenticator: std::sync::Arc<dyn WorkloadAuthenticator>,
+    /// Namespace for identities published by PPE.
+    authenticated_identity_namespace: Option<String>,
+    /// Optional caller JWT-SVID validator. It authenticates the caller but grants no lifecycle permission.
+    workload_authenticator: Option<std::sync::Arc<dyn crate::workload_auth::WorkloadAuthenticator>>,
     /// Mints a target-audience SPIFFE JWT-SVID for the downstream Agent.
-    workload_token_provider: std::sync::Arc<dyn crate::workload_auth::WorkloadTokenProvider>,
+    workload_token_provider: std::sync::Arc<dyn WorkloadTokenProvider>,
     /// Target audiences and scope ceilings.
     targets: HashMap<String, TargetPolicy>,
     /// JWT-SVID audiences requested for each downstream workload.
@@ -143,6 +223,8 @@ pub struct WorkflowDelegationFilter {
     subject_token_header: HeaderName,
     /// Path reserved for session initialization.
     initiate_path: String,
+    /// Path reserved for reference recovery.
+    recover_path: String,
     /// Path reserved for session revocation.
     revoke_path: String,
 }
@@ -178,6 +260,11 @@ fn default_initiate_path() -> String {
     "/_praxis/delegations/initiate".to_owned()
 }
 
+/// Default path for recovering an existing workflow delegation reference.
+fn default_recover_path() -> String {
+    "/_praxis/delegations/recover".to_owned()
+}
+
 /// Default path for revoking a workflow delegation session.
 fn default_revoke_path() -> String {
     "/_praxis/delegations/revoke".to_owned()
@@ -191,6 +278,19 @@ fn default_timeout_ms() -> u64 {
 /// Default maximum execution-token lifetime.
 fn default_max_token_lifetime_seconds() -> u64 {
     DEFAULT_MAX_TOKEN_LIFETIME_SECONDS
+}
+
+/// Validate the trusted namespace paired with PPE's subject-only projection.
+fn validate_authenticated_identity_namespace(namespace: Option<String>) -> Result<Option<String>, FilterError> {
+    if namespace.as_deref().is_some_and(|value| {
+        value.is_empty()
+            || value.trim() != value
+            || value.len() > MAX_CONTEXT_VALUE_BYTES
+            || value.bytes().any(|byte| byte.is_ascii_whitespace())
+    }) {
+        return Err("workflow_delegation: authenticated_identity_namespace must be a non-empty token".into());
+    }
+    Ok(namespace)
 }
 
 impl WorkflowDelegationFilter {
@@ -211,14 +311,14 @@ impl WorkflowDelegationFilter {
         manager: DelegationManager,
         targets: HashMap<String, TargetPolicy>,
         continuation_audience: String,
-        workload_authenticator: std::sync::Arc<dyn WorkloadAuthenticator>,
     ) -> Self {
         let target_workload_svid_audiences = targets.keys().map(|target| (target.clone(), target.clone())).collect();
         Self {
             client: OnceLock::new(),
             manager,
-            workload_authenticator,
-            workload_token_provider: std::sync::Arc::new(crate::workload_auth::SpiffeWorkloadApiTokenProvider::new()),
+            authenticated_identity_namespace: None,
+            workload_authenticator: None,
+            workload_token_provider: std::sync::Arc::new(SpiffeWorkloadApiTokenProvider::new()),
             targets,
             target_workload_svid_audiences,
             continuation_audience,
@@ -228,16 +328,37 @@ impl WorkflowDelegationFilter {
             scope_header: HeaderName::from_static("x-workflow-scope"),
             subject_token_header: HeaderName::from_static("x-workflow-subject-token"),
             initiate_path: default_initiate_path(),
+            recover_path: default_recover_path(),
             revoke_path: default_revoke_path(),
         }
     }
 
+    /// Set the trusted namespace paired with identities published by PPE.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the namespace is empty, too long, or contains whitespace.
+    pub fn with_authenticated_identity_namespace<Namespace>(mut self, namespace: Namespace) -> Result<Self, FilterError>
+    where
+        Namespace: Into<String>,
+    {
+        self.authenticated_identity_namespace = validate_authenticated_identity_namespace(Some(namespace.into()))?;
+        Ok(self)
+    }
+
+    /// Enable optional inbound JWT-SVID authentication for the MAS proxy compatibility profile.
+    #[must_use]
+    pub fn with_workload_authenticator(
+        mut self,
+        authenticator: std::sync::Arc<dyn crate::workload_auth::WorkloadAuthenticator>,
+    ) -> Self {
+        self.workload_authenticator = Some(authenticator);
+        self
+    }
+
     /// Replace the outbound Workload API provider, for example in an embedded host or a test.
     #[must_use]
-    pub fn with_workload_token_provider(
-        mut self,
-        provider: std::sync::Arc<dyn crate::workload_auth::WorkloadTokenProvider>,
-    ) -> Self {
+    pub fn with_workload_token_provider(mut self, provider: std::sync::Arc<dyn WorkloadTokenProvider>) -> Self {
         self.workload_token_provider = provider;
         self
     }
@@ -258,7 +379,7 @@ impl WorkflowDelegationFilter {
             return Err("workflow_delegation: this PoC build requires test_only_in_memory_storage: true".into());
         }
         validate_limits(config.timeout_ms, config.max_token_lifetime_seconds)?;
-        validate_path_pair(&config.initiate_path, &config.revoke_path)?;
+        validate_control_paths(&config.initiate_path, &config.recover_path, &config.revoke_path)?;
         let session_header = validate_context_header("session_header", &config.session_header)?;
         let workflow_id_header = validate_context_header("workflow_id_header", &config.workflow_id_header)?;
         let targets_header = validate_context_header("targets_header", &config.targets_header)?;
@@ -279,16 +400,30 @@ impl WorkflowDelegationFilter {
         }) {
             return Err("workflow_delegation: context headers must be distinct".into());
         }
-        if config.workload_auth.jwt_svid_audience.trim().is_empty()
-            || config.workload_auth.jwt_svid_audience.trim() != config.workload_auth.jwt_svid_audience
-            || config
-                .workload_auth
-                .jwt_svid_audience
-                .bytes()
-                .any(|byte| byte.is_ascii_whitespace())
-        {
-            return Err("workflow_delegation: workload_auth.jwt_svid_audience must be a non-empty audience".into());
+        let authenticated_identity_namespace =
+            validate_authenticated_identity_namespace(config.authenticated_identity_namespace)?;
+        if authenticated_identity_namespace.is_none() {
+            return Err("workflow_delegation: authenticated_identity_namespace is required".into());
         }
+        let principal_policy =
+            build_principal_policy(authenticated_identity_namespace.as_deref(), config.principal_policy)?;
+        let workload_authenticator = match config.workload_auth {
+            Some(workload_auth) => {
+                let audience = workload_auth.jwt_svid_audience;
+                if audience.is_empty()
+                    || audience.trim() != audience
+                    || audience.bytes().any(|byte| byte.is_ascii_whitespace())
+                {
+                    return Err(
+                        "workflow_delegation: workload_auth.jwt_svid_audience must be a non-empty audience".into(),
+                    );
+                }
+                let authenticator: std::sync::Arc<dyn crate::workload_auth::WorkloadAuthenticator> =
+                    std::sync::Arc::new(SpiffeWorkloadApiAuthenticator::new(audience));
+                Some(authenticator)
+            },
+            None => None,
+        };
         let (targets, target_workload_svid_audiences) = validate_targets(config.targets)?;
         let secret_env = config
             .requester_client_secret_env
@@ -340,12 +475,13 @@ impl WorkflowDelegationFilter {
             })?,
         );
         let (session_store, credential_store) = in_memory_stores();
-        let manager = DelegationManager::new(
+        let manager = DelegationManager::new_with_principal_policy(
             session_store,
             credential_store,
             std::sync::Arc::clone(&authorization_server),
             targets.clone(),
             config.max_token_lifetime_seconds,
+            principal_policy,
         );
         tracing::warn!(
             "workflow_delegation is using test-only in-memory stores; restart or pipeline reload loses sessions"
@@ -353,10 +489,9 @@ impl WorkflowDelegationFilter {
         Ok(Box::new(Self {
             client: OnceLock::new(),
             manager,
-            workload_authenticator: std::sync::Arc::new(SpiffeWorkloadApiAuthenticator::new(
-                config.workload_auth.jwt_svid_audience,
-            )),
-            workload_token_provider: std::sync::Arc::new(crate::workload_auth::SpiffeWorkloadApiTokenProvider::new()),
+            authenticated_identity_namespace,
+            workload_authenticator,
+            workload_token_provider: std::sync::Arc::new(SpiffeWorkloadApiTokenProvider::new()),
             targets,
             target_workload_svid_audiences,
             continuation_audience: config.continuation_audience,
@@ -366,6 +501,7 @@ impl WorkflowDelegationFilter {
             scope_header,
             subject_token_header,
             initiate_path: config.initiate_path,
+            recover_path: config.recover_path,
             revoke_path: config.revoke_path,
         }))
     }
@@ -375,11 +511,7 @@ impl WorkflowDelegationFilter {
         clippy::too_many_lines,
         reason = "INITIATE validates request context and maps one lifecycle result"
     )]
-    async fn initiate(
-        &self,
-        ctx: &HttpFilterContext<'_>,
-        authenticated_workload: AuthenticatedWorkload,
-    ) -> FilterAction {
+    async fn initiate(&self, ctx: &HttpFilterContext<'_>, authenticated_principal: PrincipalId) -> FilterAction {
         let Some(workflow_id) = request_context_value(ctx, &self.workflow_id_header) else {
             return FilterAction::Reject(Rejection::status(400));
         };
@@ -395,7 +527,7 @@ impl WorkflowDelegationFilter {
         let client = self.authorization_client();
         let request = InitiateRequest {
             workflow_id,
-            authenticated_workload,
+            authenticated_principal,
             initiating_access_token,
             allowed_targets,
             requested_scopes,
@@ -421,8 +553,46 @@ impl WorkflowDelegationFilter {
         }
     }
 
+    /// Recover an existing reference without accepting an OAuth subject token.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "RECOVER validates context and maps one read-only lifecycle result"
+    )]
+    async fn recover(&self, ctx: &HttpFilterContext<'_>, authenticated_principal: PrincipalId) -> FilterAction {
+        let Some(workflow_id) = request_context_value(ctx, &self.workflow_id_header) else {
+            return FilterAction::Reject(Rejection::status(400));
+        };
+        let Some(allowed_targets) = requested_targets(ctx, &self.targets_header) else {
+            return FilterAction::Reject(Rejection::status(400));
+        };
+        let Some(requested_scopes) = requested_scopes(ctx, &self.scope_header) else {
+            return FilterAction::Reject(Rejection::status(400));
+        };
+        let request = RecoverRequest {
+            workflow_id,
+            authenticated_principal,
+            allowed_targets,
+            requested_scopes,
+        };
+        match self.manager.recover(request).await {
+            Ok(result) => {
+                let body = serde_json::json!({
+                    "delegation_session_id": result.delegation_session_id.as_str(),
+                })
+                .to_string();
+                let mut headers = HeaderMap::new();
+                headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                FilterAction::TerminalResponse(Box::new(
+                    TerminalResponse::new(200).with_headers(headers).with_body(body),
+                ))
+            },
+            Err(error) => reject_delegation_error(error),
+        }
+    }
+
     /// Process the REVOKE control path.
-    async fn revoke(&self, ctx: &HttpFilterContext<'_>, authenticated_workload: AuthenticatedWorkload) -> FilterAction {
+    async fn revoke(&self, ctx: &HttpFilterContext<'_>, authenticated_principal: PrincipalId) -> FilterAction {
         let (Some(session_id), Some(workflow_id)) = (
             request_context_value(ctx, &self.session_header),
             request_context_value(ctx, &self.workflow_id_header),
@@ -432,7 +602,7 @@ impl WorkflowDelegationFilter {
         let request = RevokeRequest {
             delegation_session_id: DelegationSessionId::new(session_id),
             workflow_id,
-            authenticated_workload,
+            authenticated_principal,
         };
         match self.manager.revoke(request).await {
             Ok(()) => {
@@ -452,7 +622,8 @@ impl WorkflowDelegationFilter {
     async fn acquire(
         &self,
         ctx: &mut HttpFilterContext<'_>,
-        authenticated_workload: AuthenticatedWorkload,
+        authenticated_principal: PrincipalId,
+        ppe_authenticated: bool,
     ) -> Result<FilterAction, FilterError> {
         let Some(target) = ctx.cluster.as_deref().map(str::to_owned) else {
             return Ok(FilterAction::Reject(Rejection::status(403)));
@@ -466,6 +637,9 @@ impl WorkflowDelegationFilter {
         ) else {
             return Ok(FilterAction::Reject(Rejection::status(400)));
         };
+        if !ppe_authenticated {
+            return Ok(FilterAction::Reject(Rejection::status(403)));
+        }
         let client = self.authorization_client();
         let scope_header_present = ctx.request.headers.contains_key(&self.scope_header);
         let supplied_scopes = scope_header_present
@@ -476,13 +650,12 @@ impl WorkflowDelegationFilter {
         else {
             return Ok(FilterAction::Reject(Rejection::status(400)));
         };
-        let authenticated_spiffe_id = authenticated_workload.spiffe_id().to_string();
         let request = AcquireRequest {
             delegation_session_id: DelegationSessionId::new(session_id),
             workflow_id: workflow_id.clone(),
             target: target.clone(),
             requested_scopes,
-            authenticated_workload,
+            authenticated_principal,
         };
         let credential = match self.manager.acquire(client, request).await {
             Ok(credential) => credential,
@@ -498,7 +671,7 @@ impl WorkflowDelegationFilter {
             .await
         {
             Ok(token) if is_valid_jwt_svid(secrecy::ExposeSecret::expose_secret(&token)) => token,
-            Ok(_) | Err(WorkloadAuthError::InvalidCredential | WorkloadAuthError::Unavailable) => {
+            Ok(_) | Err(WorkloadTokenError::Unavailable) => {
                 return Ok(FilterAction::Reject(Rejection::status(503)));
             },
         };
@@ -519,11 +692,36 @@ impl WorkflowDelegationFilter {
         ctx.set_metadata("workflow_delegation.applied", "true");
         ctx.set_metadata("workflow_delegation.workflow_id", workflow_id);
         ctx.set_metadata("workflow_delegation.target", target);
-        ctx.set_metadata(
-            "workflow_delegation.authenticated_workload.spiffe_id",
-            authenticated_spiffe_id,
-        );
         Ok(FilterAction::Continue)
+    }
+
+    /// Resolve the caller identity and distinguish lifecycle authorization from compatibility authentication.
+    async fn authenticate_request(&self, ctx: &HttpFilterContext<'_>) -> Result<(PrincipalId, bool), FilterAction> {
+        if let Some(identity) = ctx.extensions.get::<AuthenticatedIdentity>() {
+            let Some(namespace) = self.authenticated_identity_namespace.as_deref() else {
+                return Err(FilterAction::Reject(Rejection::status(401)));
+            };
+            return Ok((
+                PrincipalId::new(namespace.to_owned(), identity.subject_id().to_owned()),
+                true,
+            ));
+        }
+        let Some(authenticator) = &self.workload_authenticator else {
+            return Err(FilterAction::Reject(Rejection::status(401)));
+        };
+        let Some(credential) = workload_bearer(ctx) else {
+            return Err(FilterAction::Reject(Rejection::status(401)));
+        };
+        let workload = match authenticator.authenticate(credential).await {
+            Ok(workload) => workload,
+            Err(crate::workload_auth::WorkloadAuthError::InvalidCredential) => {
+                return Err(FilterAction::Reject(Rejection::status(401)));
+            },
+            Err(crate::workload_auth::WorkloadAuthError::Unavailable) => {
+                return Err(FilterAction::Reject(Rejection::status(503)));
+            },
+        };
+        Ok((PrincipalId::new("spiffe", workload.spiffe_id().to_string()), false))
     }
 }
 
@@ -533,31 +731,47 @@ impl HttpFilter for WorkflowDelegationFilter {
         "workflow_delegation"
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "request routing dispatches three operation-specific control paths"
+    )]
     async fn on_request(&self, ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
-        let Some(credential) = workload_bearer(ctx) else {
-            return Ok(FilterAction::Reject(Rejection::status(401)));
-        };
-        let authenticated_workload = match self.workload_authenticator.authenticate(credential).await {
-            Ok(workload) => workload,
-            Err(WorkloadAuthError::InvalidCredential) => return Ok(FilterAction::Reject(Rejection::status(401))),
-            Err(WorkloadAuthError::Unavailable) => return Ok(FilterAction::Reject(Rejection::status(503))),
+        let (authenticated_principal, ppe_authenticated) = match self.authenticate_request(ctx).await {
+            Ok(identity) => identity,
+            Err(rejection) => return Ok(rejection),
         };
         let path = ctx.request.uri.path();
         if path == self.initiate_path {
+            if !ppe_authenticated {
+                return Ok(FilterAction::Reject(Rejection::status(403)));
+            }
             return Ok(if ctx.request.method == Method::POST {
-                self.initiate(ctx, authenticated_workload).await
+                self.initiate(ctx, authenticated_principal).await
+            } else {
+                FilterAction::Reject(Rejection::status(405))
+            });
+        }
+        if path == self.recover_path {
+            if !ppe_authenticated {
+                return Ok(FilterAction::Reject(Rejection::status(403)));
+            }
+            return Ok(if ctx.request.method == Method::POST {
+                self.recover(ctx, authenticated_principal).await
             } else {
                 FilterAction::Reject(Rejection::status(405))
             });
         }
         if path == self.revoke_path {
+            if !ppe_authenticated {
+                return Ok(FilterAction::Reject(Rejection::status(403)));
+            }
             return Ok(if ctx.request.method == Method::POST {
-                self.revoke(ctx, authenticated_workload).await
+                self.revoke(ctx, authenticated_principal).await
             } else {
                 FilterAction::Reject(Rejection::status(405))
             });
         }
-        self.acquire(ctx, authenticated_workload).await
+        self.acquire(ctx, authenticated_principal, ppe_authenticated).await
     }
 
     async fn on_response(&self, ctx: &mut HttpFilterContext<'_>) -> Result<FilterAction, FilterError> {
@@ -591,12 +805,20 @@ fn validate_context_header(field: &str, value: &str) -> Result<HeaderName, Filte
 }
 
 /// Ensure control paths are distinct absolute paths without query or fragment.
-fn validate_path_pair(initiate: &str, revoke: &str) -> Result<(), FilterError> {
+fn validate_control_paths(initiate: &str, recover: &str, revoke: &str) -> Result<(), FilterError> {
     let valid = |path: &str| {
         path.starts_with('/') && path.len() <= 512 && !path.contains('?') && !path.contains('#') && path != "/"
     };
-    if !valid(initiate) || !valid(revoke) || initiate == revoke {
-        return Err("workflow_delegation: initiate_path and revoke_path must be distinct absolute paths".into());
+    let paths = [initiate, recover, revoke];
+    if paths.iter().any(|path| !valid(path))
+        || paths
+            .iter()
+            .enumerate()
+            .any(|(index, path)| paths.iter().skip(index.saturating_add(1)).any(|other| path == other))
+    {
+        return Err(
+            "workflow_delegation: initiate_path, recover_path, and revoke_path must be distinct absolute paths".into(),
+        );
     }
     Ok(())
 }
@@ -672,7 +894,7 @@ fn validate_configured_scopes(scopes: Vec<String>) -> Result<Vec<String>, Filter
     if scopes.iter().any(|scope| !valid_oauth_scope(scope)) {
         return Err("workflow_delegation: target scope lists must contain valid scope tokens".into());
     }
-    let unique_scopes: std::collections::HashSet<&str> = scopes.iter().map(String::as_str).collect();
+    let unique_scopes: HashSet<&str> = scopes.iter().map(String::as_str).collect();
     if unique_scopes.len() != scopes.len() {
         return Err("workflow_delegation: target scope values must be unique".into());
     }
@@ -729,7 +951,7 @@ fn requested_scopes(ctx: &HttpFilterContext<'_>, name: &HeaderName) -> Option<Ve
 
 /// Bound a context list and reject empty values and duplicates.
 fn valid_context_list(values: &[String]) -> bool {
-    let distinct: std::collections::HashSet<&str> = values.iter().map(String::as_str).collect();
+    let distinct: HashSet<&str> = values.iter().map(String::as_str).collect();
     !values.is_empty()
         && values.len() <= 32
         && values.len() == distinct.len()
@@ -755,6 +977,15 @@ fn bearer_header(headers: &HeaderMap) -> Option<SecretString> {
         .then(|| SecretString::new(token.to_owned().into()))
 }
 
+/// Validate the RFC 6750 bearer-token character set and non-empty token body.
+fn is_valid_bearer_token(token: &str) -> bool {
+    let token_body = token.trim_end_matches('=');
+    !token_body.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'='))
+}
+
 /// Read one non-empty sensitive header without including its value in errors.
 fn secret_request_header(ctx: &HttpFilterContext<'_>, name: &HeaderName) -> Option<SecretString> {
     let mut values = ctx.request.headers.get_all(name).iter();
@@ -775,15 +1006,6 @@ fn reject_delegation_error(error: DelegationError) -> FilterAction {
         DelegationError::Denied => FilterAction::Reject(Rejection::status(403)),
         DelegationError::Unavailable => FilterAction::Reject(Rejection::status(503)),
     }
-}
-
-/// Validate the RFC 6750 bearer-token character set and non-empty token body.
-fn is_valid_bearer_token(token: &str) -> bool {
-    let token_body = token.trim_end_matches('=');
-    !token_body.is_empty()
-        && token_body
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/'))
 }
 
 /// Validate the compact JWT shape returned by the SPIFFE Workload API.
@@ -811,9 +1033,8 @@ fn is_valid_jwt_svid(token: &str) -> bool {
 #[expect(clippy::allow_attributes, reason = "test-only lint relaxations")]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 mod tests {
-    use secrecy::ExposeSecret as _;
-
     use super::*;
+    use secrecy::ExposeSecret as _;
 
     #[test]
     fn omitted_scope_uses_only_target_default_scopes() {
@@ -838,6 +1059,24 @@ mod tests {
         assert_eq!(
             resolve_acquire_scopes(Some(&no_default), true, Some(vec!["agent.invoke".to_owned()])),
             Some(vec!["agent.invoke".to_owned()])
+        );
+    }
+
+    #[test]
+    fn control_paths_are_distinct_absolute_paths() {
+        validate_control_paths(
+            "/_praxis/delegations/initiate",
+            "/_praxis/delegations/recover",
+            "/_praxis/delegations/revoke",
+        )
+        .expect("default lifecycle paths should be valid");
+        assert!(
+            validate_control_paths("/initiate", "/initiate", "/revoke").is_err(),
+            "recovery must not overlap another control path"
+        );
+        assert!(
+            validate_control_paths("/initiate", "/recover?query=true", "/revoke").is_err(),
+            "control paths cannot include queries"
         );
     }
 
@@ -868,22 +1107,16 @@ mod tests {
     }
 
     #[test]
-    fn caller_jwt_svid_bearer_is_required_and_kept_secret_typed() {
+    fn workload_bearer_requires_exactly_one_well_formed_bearer_value() {
         let mut headers = HeaderMap::new();
         assert!(bearer_header(&headers).is_none());
 
-        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer jwt-svid-value"));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer jwt-svid"));
         assert_eq!(
-            bearer_header(&headers)
-                .expect("valid bearer credential")
-                .expose_secret(),
-            "jwt-svid-value"
+            bearer_header(&headers).expect("one valid Bearer value").expose_secret(),
+            "jwt-svid"
         );
-    }
 
-    #[test]
-    fn malformed_or_ambiguous_bearer_headers_are_rejected() {
-        let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Basic credential"));
         assert!(bearer_header(&headers).is_none());
 
@@ -893,7 +1126,8 @@ mod tests {
         );
         assert!(bearer_header(&headers).is_none());
 
-        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer another-token"));
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer first"));
+        headers.append(header::AUTHORIZATION, HeaderValue::from_static("Bearer second"));
         assert!(bearer_header(&headers).is_none());
     }
 }
