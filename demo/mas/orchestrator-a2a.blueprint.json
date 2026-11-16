@@ -1,9 +1,17 @@
 {
   "name": "Praxis MAS orchestrator and A2A agents",
-  "description": "MAS blueprint referencing the saved Inventory LLM, Orchestrator, and A2A agent resources. A2A calls use the configured Inventory endpoints and the current MAS A2A authentication behavior; Workflow Delegation is not configured here.",
+  "description": "MAS orchestrator with an OpenAI-compatible planning LLM and A2A Agents A and B. The deploy command publishes these definitions to Inventory and links the saved blueprint to them. Workflow Delegation is configured separately.",
   "llms": [
     {
-      "rid": "$ref:b239eeeb391b4a1fa830562318a30167"
+      "rid": "planning_llm",
+      "name": "Praxis Front Door Planning LLM",
+      "type": "openai_compatible",
+      "config": {
+        "type": "openai_compatible",
+        "model_name": "qwen2.5-72b-instruct-awq",
+        "max_tokens": 2048,
+        "base_url": "https://vllm-qwen-route-vllm-qwen.apps.ai-dev03.kni.syseng.devcluster.openshift.com/v1"
+      }
     }
   ],
   "conditions": [
@@ -11,7 +19,9 @@
       "rid": "router",
       "name": "Router Direct",
       "type": "router_direct",
-      "config": {"type": "router_direct"}
+      "config": {
+        "type": "router_direct"
+      }
     }
   ],
   "nodes": [
@@ -19,30 +29,60 @@
       "rid": "question_node",
       "name": "User question",
       "type": "user_question_node",
-      "config": {"type": "user_question_node"}
+      "config": {
+        "type": "user_question_node"
+      }
     },
     {
-      "rid": "$ref:f124804a9b1a434f85cd3299ac74398a"
+      "rid": "orchestrator",
+      "name": "Praxis Front Door Orchestrator",
+      "type": "orchestrator_node",
+      "config": {
+        "type": "orchestrator_node",
+        "llm": "planning_llm",
+        "system_message": "Coordinate the connected A2A agents according to their advertised capabilities and the user's request. Synthesize their results into a final answer."
+      }
     },
     {
-      "rid": "$ref:c24cc053f4c2434d9c6faf1f4c60d1a3"
+      "rid": "agent_a",
+      "name": "Praxis Front Door A2A Agent A",
+      "type": "a2a_agent_node",
+      "config": {
+        "type": "a2a_agent_node",
+        "base_url": "http://workflow-agent-a.workflow-delegation.svc.cluster.local:8080/"
+      }
     },
     {
-      "rid": "$ref:0b21adcf60de4b0d9f4db7b72c0eb8a3"
+      "rid": "agent_b",
+      "name": "Praxis Front Door A2A Agent B",
+      "type": "a2a_agent_node",
+      "config": {
+        "type": "a2a_agent_node",
+        "base_url": "http://workflow-agent-b.workflow-delegation.svc.cluster.local:8080/"
+      }
     },
     {
       "rid": "final_answer_node",
       "name": "Final answer",
       "type": "final_answer_node",
-      "config": {"type": "final_answer_node"}
+      "config": {
+        "type": "final_answer_node"
+      }
     }
   ],
   "plan": [
-    {"uid": "user_input", "node": "question_node"},
+    {
+      "uid": "user_input",
+      "node": "question_node"
+    },
     {
       "uid": "orchestrator",
-      "node": "$ref:f124804a9b1a434f85cd3299ac74398a",
-      "after": ["user_input", "agent_a", "agent_b"],
+      "node": "orchestrator",
+      "after": [
+        "user_input",
+        "agent_a",
+        "agent_b"
+      ],
       "exit_condition": "router",
       "branches": {
         "agent_a": "agent_a",
@@ -50,8 +90,17 @@
         "finalize": "finalize"
       }
     },
-    {"uid": "agent_a", "node": "$ref:c24cc053f4c2434d9c6faf1f4c60d1a3"},
-    {"uid": "agent_b", "node": "$ref:0b21adcf60de4b0d9f4db7b72c0eb8a3"},
-    {"uid": "finalize", "node": "final_answer_node"}
+    {
+      "uid": "agent_a",
+      "node": "agent_a"
+    },
+    {
+      "uid": "agent_b",
+      "node": "agent_b"
+    },
+    {
+      "uid": "finalize",
+      "node": "final_answer_node"
+    }
   ]
 }
