@@ -30,7 +30,8 @@ data:
         "config": {
           "included.client.audience": "{{ default .Values.rhbk.requesterClientId .Values.mas.test.apiAudience }}",
           "access.token.claim": "true",
-          "id.token.claim": "false"
+          "id.token.claim": "false",
+          "userinfo.token.claim": "false"
         }
       }],
       "attributes": {

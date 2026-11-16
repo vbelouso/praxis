@@ -261,6 +261,47 @@ class DelegationChartTests(unittest.TestCase):
         request.assert_called_once()
         self.assertEqual(request.call_args.args[1], "GET")
 
+    def test_bootstrap_accepts_rhbk_normalization_and_rejects_claim_drift(self):
+        configured = resource(self.documents, "ConfigMap", "workflow-bootstrap")[
+            "data"
+        ]["acme-client.json"]
+        path = ROOT / "charts/workflow-delegation/files/bootstrap.py"
+        spec = importlib.util.spec_from_file_location(
+            "normalized_bootstrap_probe", path
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for changed_claim, value in (
+            (None, None),
+            ("included.client.audience", "another-service"),
+            ("access.token.claim", "false"),
+            ("id.token.claim", "true"),
+            ("userinfo.token.claim", "true"),
+        ):
+            with self.subTest(changed_claim=changed_claim):
+                existing = json.loads(configured)
+                # RHBK 26.6.9 adds this default to the created mapper.
+                mapper = existing["protocolMappers"][0]["config"]
+                mapper["userinfo.token.claim"] = "false"
+                if changed_claim:
+                    mapper[changed_claim] = value
+                with (
+                    patch.object(module.Path, "read_text", return_value=configured),
+                    patch.object(module, "request", return_value=(200, [existing]))
+                    as request,
+                ):
+                    if changed_claim:
+                        with self.assertRaisesRegex(RuntimeError, "refusing to overwrite"):
+                            module.ensure_federated_client(
+                                None, "https://rhbk.example.org", "test", "synthetic-admin"
+                            )
+                    else:
+                        module.ensure_federated_client(
+                            None, "https://rhbk.example.org", "test", "synthetic-admin"
+                        )
+                request.assert_called_once()
+                self.assertEqual(request.call_args.args[1], "GET")
+
     def test_acme_job_selects_the_adapter_without_a_second_blueprint_setting(self):
         documents = render(
             "mas.test.enabled=true",
@@ -289,6 +330,27 @@ class DelegationChartTests(unittest.TestCase):
         self.assertEqual(legacy_settings["MAS_BLUEPRINT_ID"], "legacy-blueprint")
         with self.assertRaises(subprocess.CalledProcessError):
             render("mas.test.enabled=true", "mas.test.blueprintId=", delegated=False)
+
+    def test_delegated_profile_registers_only_its_enabled_acceptance_hook(self):
+        for delegated, enabled, expected in (
+            (True, True, {"workflow-acme-agent"}),
+            (True, False, set()),
+            (False, False, {"workflow-mas"}),
+        ):
+            with self.subTest(delegated=delegated, enabled=enabled):
+                documents = render(
+                    "mas.identity.issuerUri=",
+                    f"mas.test.enabled={str(enabled).lower()}",
+                    delegated=delegated,
+                )
+                hooks = {
+                    doc["metadata"]["name"]
+                    for doc in documents
+                    if doc["kind"] == "Job"
+                    and doc["metadata"].get("annotations", {}).get("helm.sh/hook")
+                    == "test"
+                }
+                self.assertEqual(hooks, expected)
 
     def test_managed_claim_checks_match_agent_policy_and_enforce_expiry_mode(self):
         documents = render(
