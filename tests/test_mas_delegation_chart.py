@@ -374,9 +374,11 @@ class DelegationChartTests(unittest.TestCase):
                 settings[f"MAS_EXPECTED_AGENT_{suffix}_AUDIENCE"],
                 agent_settings[f"AGENT_{suffix}_OAUTH_AUDIENCE"],
             )
-            self.assertEqual(
-                settings["MAS_EXPECTED_PRAXIS_SPIFFE_ID"],
-                agent_settings[f"AGENT_{suffix}_EXPECTED_CALLER_SPIFFE_ID"],
+            self.assertNotIn("SPIFFE_ENDPOINT_SOCKET", agent_settings)
+            self.assertNotIn(f"AGENT_{suffix}_WORKLOAD_JWT_SVID_AUDIENCE", agent_settings)
+            self.assertNotIn(f"AGENT_{suffix}_EXPECTED_CALLER_SPIFFE_ID", agent_settings)
+            self.assertNotIn(
+                "initContainers", agent["spec"]["template"]["spec"]
             )
         with self.assertRaises(subprocess.CalledProcessError):
             render("mas.test.requirePostExpiryTokens=true", delegated=False)

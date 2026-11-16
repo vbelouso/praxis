@@ -41,6 +41,7 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+      {{- if eq $role "praxis" }}
       initContainers:
         - name: wait-for-spiffe
           image: {{ $root.Values.images.app | quote }}
@@ -61,11 +62,7 @@ spec:
             - name: APP_ROLE
               value: workload-check
             - name: WORKLOAD_CHECK_AUDIENCE
-              {{- if eq $role "praxis" }}
               value: {{ $root.Values.spiffe.audience | quote }}
-              {{- else }}
-              value: {{ $role | quote }}
-              {{- end }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
           volumeMounts:
@@ -74,6 +71,7 @@ spec:
             {{- toYaml $root.Values.resources | nindent 12 }}
           securityContext:
             {{- include "wd.security" $root | nindent 12 }}
+      {{- end }}
       containers:
         - name: {{ $role }}
           image: {{ ternary $root.Values.images.praxis $root.Values.images.app (eq $role "praxis") | quote }}
@@ -88,8 +86,10 @@ spec:
           env:
             - name: E2E_CAPTURE_TOKENS
               value: {{ $root.Values.test.captureTokens | quote }}
+            {{- if eq $role "praxis" }}
             - name: SPIFFE_ENDPOINT_SOCKET
               value: {{ printf "unix://%s" $root.Values.spiffe.socketPath | quote }}
+            {{- end }}
             {{- if ne $role "praxis" }}
             - name: APP_ROLE
               value: {{ $role }}
@@ -104,25 +104,21 @@ spec:
               value: {{ printf "%s/protocol/openid-connect/certs" (include "wd.issuer" $root) | quote }}
             - name: {{ $prefix }}_REQUIRED_SCOPE
               value: agent.invoke
-            - name: {{ $prefix }}_WORKLOAD_JWT_SVID_AUDIENCE
-              value: {{ $role | quote }}
-            - name: {{ $prefix }}_EXPECTED_CALLER_SPIFFE_ID
-              value: {{ printf "spiffe://%s/ns/%s/sa/%s-praxis" $root.Values.spiffe.trustDomain $root.Release.Namespace (include "wd.name" $root) | quote }}
             - name: {{ $prefix }}_PUBLIC_URL
               value: {{ printf "https://%s/%s" (include "wd.praxisHost" $root) $role | quote }}
             {{- end }}
+          {{- if eq $role "praxis" }}
           volumeMounts:
             {{- include "wd.spiffeMount" $root | nindent 12 }}
-            {{- if eq $role "praxis" }}
             - name: config
               mountPath: /etc/praxis
               readOnly: true
-            {{- end }}
             {{- if and (eq $role "praxis") $root.Values.mas.enabled $root.Values.mas.delegation.enabled }}
             - name: mas-api-key-directory
               mountPath: /etc/praxis/identity
               readOnly: true
             {{- end }}
+          {{- end }}
           readinessProbe:
             {{- if eq $role "praxis" }}
             tcpSocket:
@@ -138,9 +134,9 @@ spec:
             {{- toYaml $root.Values.resources | nindent 12 }}
           securityContext:
             {{- include "wd.security" $root | nindent 12 }}
+      {{- if eq $role "praxis" }}
       volumes:
         {{- include "wd.spiffeVolume" $root | nindent 8 }}
-        {{- if eq $role "praxis" }}
         - name: config
           configMap:
             name: {{ include "wd.name" $root }}-config

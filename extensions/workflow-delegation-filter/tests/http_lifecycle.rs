@@ -22,24 +22,8 @@ mod tests {
         AuthorizationError, AuthorizationServer, DelegationManager, EstablishDelegationRequest, ExecutionCredential,
         InMemoryCredentialStore, InMemoryDelegationStore, PrincipalId, PrincipalPolicy, RefreshRequest,
         RenewableAuthorization, RenewedAuthorization, TargetCredentialRequest, TargetPolicy, WorkflowDelegationFilter,
-        WorkloadTokenError, WorkloadTokenProvider,
     };
     use secrecy::{ExposeSecret as _, SecretString};
-
-    /// Test-only replacement for Workload API JWT-SVID issuance.
-    struct TestWorkloadTokenProvider;
-
-    #[async_trait]
-    impl WorkloadTokenProvider for TestWorkloadTokenProvider {
-        async fn fetch_jwt_svid(&self, audience: &str) -> Result<SecretString, WorkloadTokenError> {
-            if audience != "agent" {
-                return Err(WorkloadTokenError::Unavailable);
-            }
-            Ok(SecretString::new(
-                "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl".into(),
-            ))
-        }
-    }
 
     /// Test OAuth adapter: the initial token is accepted only by INITIATE.
     #[derive(Default)]
@@ -158,8 +142,7 @@ mod tests {
                 );
                 Ok(Box::new(
                     WorkflowDelegationFilter::with_manager(manager, targets, "test-client".to_owned())
-                        .with_authenticated_identity_namespace("mas")?
-                        .with_workload_token_provider(Arc::new(TestWorkloadTokenProvider)),
+                        .with_authenticated_identity_namespace("mas")?,
                 ))
             })),
         )?;
@@ -237,10 +220,8 @@ mod tests {
             "Agent must receive the target credential"
         );
         assert!(
-            downstream.contains(
-                &"x-spiffe-jwt-svid: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJwcmF4aXMifQ.c2lnbmF0dXJl".to_ascii_lowercase()
-            ),
-            "Agent must receive Praxis's SPIFFE JWT-SVID separately from the target credential"
+            !downstream.contains("x-spiffe-jwt-svid:"),
+            "Agent requests must use only the target OAuth credential"
         );
         for internal in [
             "x-workflow-",

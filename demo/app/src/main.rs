@@ -35,7 +35,6 @@ const SESSION_HEADER: &str = "x-workflow-delegation-session";
 const WORKFLOW_HEADER: &str = "x-workflow-id";
 const TARGETS_HEADER: &str = "x-workflow-targets";
 const SCOPE_HEADER: &str = "x-workflow-scope";
-const SPIFFE_JWT_SVID_HEADER: &str = "x-spiffe-jwt-svid";
 // The Praxis/RHBK SPIFFE federation integration uses this extension value.
 // RFC 7523 §2.2 defines the separate jwt-bearer assertion type.
 const SPIFFE_CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-spiffe";
@@ -119,8 +118,6 @@ struct AgentConfig {
     audience: String,
     issuer: String,
     required_scope: String,
-    workload_jwt_svid_audience: String,
-    expected_caller_spiffe_id: String,
     delegation_enabled: bool,
     verifier: JwtVerifier,
 }
@@ -156,7 +153,6 @@ struct ExpectedMasAgent {
 
 struct ManagedMasEvidenceConfig {
     agents: [ExpectedMasAgent; 2],
-    praxis_spiffe_id: String,
     require_post_expiry_tokens: bool,
 }
 
@@ -687,7 +683,6 @@ async fn run_mas_acme_agent() -> Result<(), String> {
                     audience: required_env("MAS_EXPECTED_AGENT_B_AUDIENCE")?,
                 },
             ],
-            praxis_spiffe_id: required_env("MAS_EXPECTED_PRAXIS_SPIFFE_ID")?,
             require_post_expiry_tokens: parse_optional_bool(
                 "MAS_REQUIRE_POST_EXPIRY_TOKENS",
                 env::var("MAS_REQUIRE_POST_EXPIRY_TOKENS").ok().as_deref(),
@@ -1113,10 +1108,9 @@ fn verify_managed_mas_agent_evidence(
             || !audiences(&claims["aud"])
                 .iter()
                 .any(|audience| audience == &expected.audience)
-            || evidence.get("caller_spiffe_id").and_then(Value::as_str) != Some(config.praxis_spiffe_id.as_str())
         {
             return Err(format!(
-                "Managed MAS Agent {} returned the wrong target or caller identity",
+                "Managed MAS Agent {} returned the wrong target identity",
                 expected.uid
             ));
         }
@@ -1172,7 +1166,6 @@ fn verify_managed_mas_agent_evidence(
         verified.push(json!({
             "agent_uid": expected.uid,
             "agent": expected.name,
-            "caller_spiffe_id": config.praxis_spiffe_id,
             "task_state": "TASK_STATE_COMPLETED",
             "validated_at": validated_at,
             "delegated_token": {"claims": selected_claims(claims)},
@@ -1448,8 +1441,6 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
     let audience = required_env(&format!("{prefix}_OAUTH_AUDIENCE"))?;
     let issuer = required_env(&format!("{prefix}_OAUTH_ISSUER"))?;
     let required_scope = env::var(format!("{prefix}_REQUIRED_SCOPE")).unwrap_or_else(|_| "agent.invoke".to_owned());
-    let workload_jwt_svid_audience = required_env(&format!("{prefix}_WORKLOAD_JWT_SVID_AUDIENCE"))?;
-    let expected_caller_spiffe_id = required_env(&format!("{prefix}_EXPECTED_CALLER_SPIFFE_ID"))?;
     let delegation_enabled = parse_optional_bool(
         "MAS_DELEGATION_ENABLED",
         env::var("MAS_DELEGATION_ENABLED").ok().as_deref(),
@@ -1466,8 +1457,6 @@ fn agent_config(role: &str, client: Client) -> Result<AgentConfig, String> {
         audience,
         issuer,
         required_scope,
-        workload_jwt_svid_audience,
-        expected_caller_spiffe_id,
         delegation_enabled,
         verifier,
     })
@@ -1530,7 +1519,7 @@ async fn agent_card(State(state): State<AppState>) -> Response {
         "defaultOutputModes": ["text/plain", "application/json"],
         "securitySchemes": {"bearerAuth": {
             "httpAuthSecurityScheme": {
-                "description": "Caller SPIFFE JWT-SVID used to authenticate to Praxis.",
+                "description": "Target-audience OAuth access token issued by RHBK.",
                 "scheme": "Bearer",
                 "bearerFormat": "JWT"
             }
@@ -1572,9 +1561,9 @@ fn authenticated_agent_step(
     config: &AgentConfig,
     headers: HeaderMap,
     request: A2aRequest,
-    authenticated: (String, Claims, Zeroizing<String>),
+    authenticated: (Claims, Zeroizing<String>),
 ) -> Result<Response, ApiError> {
-    let (caller_spiffe_id, claims, token) = authenticated;
+    let (claims, token) = authenticated;
     let validated_at = unix_seconds().map_err(|_| {
         ApiError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1618,7 +1607,6 @@ fn authenticated_agent_step(
         json!({
             "expected_audience": config.audience,
             "required_scope": config.required_scope,
-            "caller_spiffe_id": caller_spiffe_id,
             "internal_headers_absent": internal_headers_absent,
             "inspected_internal_headers": [
                 WORKFLOW_HEADER, SESSION_HEADER, TARGETS_HEADER, SCOPE_HEADER, SUBJECT_TOKEN_HEADER
@@ -1630,7 +1618,6 @@ fn authenticated_agent_step(
     );
     let evidence = json!({
         "agent": config.name,
-        "caller_spiffe_id": caller_spiffe_id,
         "audience": config.audience,
         "expires_at": claims.exp,
         "subject": claims.sub,
@@ -1665,20 +1652,11 @@ fn audiences(value: &Value) -> Vec<String> {
     }
 }
 
-/// Validate Praxis's JWT-SVID and the target-specific OAuth access token.
+/// Validate the target-specific OAuth access token.
 async fn authenticate_agent_request(
     config: &AgentConfig,
     headers: &HeaderMap,
-) -> Result<(String, Claims, Zeroizing<String>), ApiError> {
-    let caller_spiffe_id =
-        authenticate_workload_jwt_svid(headers, SPIFFE_JWT_SVID_HEADER, &config.workload_jwt_svid_audience).await?;
-    if caller_spiffe_id != config.expected_caller_spiffe_id {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "caller workload identity is not authorized",
-        ));
-    }
-
+) -> Result<(Claims, Zeroizing<String>), ApiError> {
     let token = bearer_token(headers)?;
     let claims = config.verifier.verify(token.as_str()).await?;
     let scopes = claims.scope.as_deref().unwrap_or_default().split_ascii_whitespace();
@@ -1705,39 +1683,7 @@ async fn authenticate_agent_request(
         );
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "target token claims mismatch"));
     }
-    Ok((caller_spiffe_id, claims, token))
-}
-
-/// Validate one raw JWT-SVID with the local SPIFFE Workload API.
-async fn authenticate_workload_jwt_svid(
-    headers: &HeaderMap,
-    header_name: &str,
-    audience: &str,
-) -> Result<String, ApiError> {
-    let mut values = headers.get_all(header_name).iter();
-    let token = values
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.trim().is_empty() && !value.contains(char::is_whitespace))
-        .ok_or(ApiError::new(StatusCode::UNAUTHORIZED, "workload JWT-SVID required"))?;
-    if values.next().is_some() {
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "one workload JWT-SVID required",
-        ));
-    }
-    validate_workload_jwt_svid(token, audience).await
-}
-
-async fn validate_workload_jwt_svid(token: &str, audience: &str) -> Result<String, ApiError> {
-    let client = WorkloadApiClient::connect_env()
-        .await
-        .map_err(|_| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "SPIFFE Workload API unavailable"))?;
-    let validated = client
-        .validate_jwt_token(audience, token)
-        .await
-        .map_err(|_| ApiError::new(StatusCode::UNAUTHORIZED, "invalid workload JWT-SVID"))?;
-    Ok(validated.spiffe_id().to_string())
+    Ok((claims, token))
 }
 
 fn bearer_token(headers: &HeaderMap) -> Result<Zeroizing<String>, ApiError> {
@@ -1886,7 +1832,6 @@ mod tests {
                     audience: "target-b".to_owned(),
                 },
             ],
-            praxis_spiffe_id: "spiffe://example.org/praxis".to_owned(),
             require_post_expiry_tokens: false,
         };
         let initial = json!({"iss": "https://issuer.test", "sub": "original-acme", "iat": 800, "exp": 900});
@@ -1896,7 +1841,6 @@ mod tests {
             let evidence = json!({
                 "agent": expected.name, "audience": expected.audience,
                 "subject": "original-acme", "expires_at": 1100,
-                "caller_spiffe_id": config.praxis_spiffe_id,
                 "internal_headers_absent": true, "authorization_header_present": true,
                 "task_state": "TASK_STATE_COMPLETED", "validated_at": 950,
                 "delegated_token": {"claims": {
@@ -1947,7 +1891,6 @@ mod tests {
             ("/agent", json!("agent-b")),
             ("/audience", json!("target-b")),
             ("/subject", json!("different-subject")),
-            ("/caller_spiffe_id", json!("spiffe://example.org/other")),
             ("/delegated_token/claims/iss", json!("https://wrong-issuer.test")),
             ("/delegated_token/claims/sub", json!("different-subject")),
             ("/delegated_token/claims/aud", json!(["wrong-target"])),
@@ -2135,8 +2078,6 @@ mod tests {
             audience: "agent-a".to_owned(),
             issuer: "https://issuer.test".to_owned(),
             required_scope: "agent.invoke".to_owned(),
-            workload_jwt_svid_audience: "agent-a".to_owned(),
-            expected_caller_spiffe_id: "spiffe://example.org/praxis".to_owned(),
             delegation_enabled,
             verifier: JwtVerifier {
                 client: Client::new(),
@@ -2150,9 +2091,8 @@ mod tests {
             header::AUTHORIZATION,
             HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
         );
-        // Exercise the actual post-auth production response/trace path with
-        // synthetic verified credentials. JWT/SVID verification is not under
-        // test here, and no identity-provider calls are needed.
+        // Exercise the post-OAuth-validation production response path with
+        // synthetic verified claims and no identity-provider calls.
         let response = authenticated_agent_step(
             &config,
             headers,
@@ -2165,7 +2105,6 @@ mod tests {
                 },
             },
             (
-                config.expected_caller_spiffe_id.clone(),
                 serde_json::from_value(claims.clone()).unwrap(),
                 Zeroizing::new(token.clone()),
             ),
@@ -2183,6 +2122,7 @@ mod tests {
         .unwrap();
         assert_eq!(evidence["task_state"], body["task"]["status"]["state"]);
         assert!(evidence["validated_at"].as_u64().unwrap() > 0);
+        assert!(evidence.get("caller_spiffe_id").is_none());
         if delegation_enabled {
             assert_eq!(evidence["delegated_token"], json!({"claims":selected_claims(&claims)}));
             assert!(!evidence.to_string().contains("private"));

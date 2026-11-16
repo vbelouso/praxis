@@ -16,7 +16,6 @@ mod manager;
 mod rhbk;
 mod session;
 mod store;
-mod workload_auth;
 
 pub use authorization_server::{
     AuthorizationError, AuthorizationServer, EstablishDelegationRequest, RefreshRequest, RenewableAuthorization,
@@ -32,11 +31,6 @@ pub use session::{
     DelegationSession, DelegationSessionId, DelegationStatus, ExecutionCredential, PrincipalId, Secret, SecretRef,
 };
 pub use store::{CredentialStore, DelegationStore, InMemoryCredentialStore, InMemoryDelegationStore, StoreError};
-pub use workload_auth::{
-    AuthenticatedWorkload, SpiffeWorkloadApiAuthenticator, SpiffeWorkloadApiTokenProvider, WorkloadAuthError,
-    WorkloadAuthenticator, WorkloadTokenError, WorkloadTokenProvider,
-};
-
 export_filters! {
     http "workflow_delegation" => WorkflowDelegationFilter::from_config,
 }
