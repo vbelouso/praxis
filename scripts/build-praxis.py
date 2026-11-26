@@ -9,6 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = (ROOT / "integration/upstream-revision.txt").read_text().strip()
+PPE_SOURCE = (ROOT / "integration/ppe-source.txt").read_text().strip()
+PPE_REVISION = (ROOT / "integration/ppe-revision.txt").read_text().strip()
 DESTINATION = ROOT / ".build" / "runtime"
 PACKAGES = {"core": "praxis-proxy-core", "filter": "praxis-proxy-filter",
             "tls": "praxis-proxy-tls"}
@@ -36,6 +38,10 @@ def prepare(source):
     manifest += "\n[patch.crates-io]\n"
     for directory, package in PACKAGES.items():
         manifest += f'{package} = {{ path = "crates/{directory}" }}\n'
+    manifest += (
+        f"praxis-policy = {{ git = {json.dumps(PPE_SOURCE)}, "
+        f"rev = {json.dumps(PPE_REVISION)} }}\n"
+    )
     server = git("show", "HEAD:crates/server/Cargo.toml")
     dependency = ("praxis-workflow-delegation-filter = { path = "
                   + json.dumps(os.path.relpath(ROOT / "extensions/workflow-delegation-filter",

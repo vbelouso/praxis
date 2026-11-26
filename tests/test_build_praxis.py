@@ -34,9 +34,24 @@ class BuildPreparationTests(unittest.TestCase):
         BUILD.ROOT = self.root
         BUILD.DESTINATION = self.root / ".build/runtime"
         BUILD.REVISION = self.git(self.source, "rev-parse", "HEAD").strip()
+        integration = self.root / "integration"
+        integration.mkdir()
+        (integration / "ppe-source.txt").write_text(
+            "git@github.com:vbelouso/praxis-ppe.git\n"
+        )
+        (integration / "ppe-revision.txt").write_text(
+            "b75cbf4b49b8bf86d71c005b98be2b938123c347\n"
+        )
+        self.previous_ppe = BUILD.PPE_SOURCE, BUILD.PPE_REVISION
+        self.addCleanup(self.restore_ppe)
+        BUILD.PPE_SOURCE = (integration / "ppe-source.txt").read_text().strip()
+        BUILD.PPE_REVISION = (integration / "ppe-revision.txt").read_text().strip()
 
     def restore(self):
         BUILD.ROOT, BUILD.DESTINATION, BUILD.REVISION = self.previous
+
+    def restore_ppe(self):
+        BUILD.PPE_SOURCE, BUILD.PPE_REVISION = self.previous_ppe
 
     @staticmethod
     def git(directory, *arguments):
@@ -76,6 +91,15 @@ class BuildPreparationTests(unittest.TestCase):
         BUILD.REVISION = "0" * 40
         with self.assertRaises(SystemExit):
             BUILD.prepare(str(self.source))
+
+    def test_preparation_pins_custom_ppe_source(self):
+        BUILD.prepare(str(self.source))
+        manifest = (BUILD.DESTINATION / "Cargo.toml").read_text()
+        self.assertIn(
+            f'praxis-policy = {{ git = "{BUILD.PPE_SOURCE}", '
+            f'rev = "{BUILD.PPE_REVISION}" }}',
+            manifest,
+        )
 
 
 if __name__ == "__main__":
