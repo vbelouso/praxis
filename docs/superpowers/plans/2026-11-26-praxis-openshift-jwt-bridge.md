@@ -10,6 +10,18 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-26-praxis-openshift-integration-task.md`
 
+## Status
+
+| Task | Status | Result |
+| --- | --- | --- |
+| Task 1: Pin the custom PPE revision | DONE | PPE source and revision are pinned; build preparation is covered by unit tests. |
+| Task 2: Create the JWT bridge chart skeleton | DONE | Chart metadata, helpers, values, and render tests are implemented. |
+| Task 3: Add the Praxis and PPE policy documents | DONE | Runtime and policy ConfigMaps are implemented and mounted. |
+| Task 4: Add the OpenShift resources and secret mount | DONE | Deployment, Service, Route, and client-secret mount are implemented. |
+| Task 5: Add the echo upstream and end-to-end test Job | DONE | Echo upstream and Helm test are implemented; the live test passed. |
+| Task 6: Add Keycloak event verification | DONE | Event verifier and unit tests are implemented. |
+| Task 7: Document and validate the deployment | IN_PROGRESS | README and documentation index are committed; image build, push, deployment, and live request passed. Full focused validation and live Keycloak event verification remain. |
+
 ## Global Constraints
 
 - Praxis source revision is pinned in `integration/upstream-revision.txt`.
@@ -23,7 +35,7 @@
 
 ---
 
-### Task 1: Pin the custom PPE revision
+### Task 1: Pin the custom PPE revision - DONE
 
 **Files:**
 
@@ -37,7 +49,7 @@
 - Consumes: the existing `BUILD.prepare(source)` behavior.
 - Produces: `scripts/build-praxis.py` reads two new pinned-input files and writes a `praxis-policy` patch entry into `.build/runtime/Cargo.toml`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add this test to `tests/test_build_praxis.py` inside `BuildPreparationTests`:
 
@@ -66,7 +78,7 @@ Update `setUp` so the temporary root contains the two input files:
         )
 ```
 
-- [ ] **Step 2: Run the test and verify it fails**
+- [x] **Step 2: Run the test and verify it fails**
 
 Run:
 
@@ -76,7 +88,7 @@ python3 -m unittest tests.test_build_praxis -v
 
 Expected: `test_preparation_pins_custom_ppe_source` fails because the generated manifest does not contain the `praxis-policy` patch entry.
 
-- [ ] **Step 3: Implement the pinned source inputs**
+- [x] **Step 3: Implement the pinned source inputs**
 
 Create `integration/ppe-source.txt`:
 
@@ -112,7 +124,7 @@ Extend the generated `[patch.crates-io]` block in `prepare`:
     )
 ```
 
-- [ ] **Step 4: Run the test and verify it passes**
+- [x] **Step 4: Run the test and verify it passes**
 
 Run:
 
@@ -122,7 +134,7 @@ python3 -m unittest tests.test_build_praxis -v
 
 Expected: all tests pass.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add integration/ppe-source.txt integration/ppe-revision.txt scripts/build-praxis.py tests/test_build_praxis.py
@@ -131,7 +143,7 @@ git commit -m "feat: pin custom ppe revision"
 
 ---
 
-### Task 2: Create the JWT bridge chart skeleton
+### Task 2: Create the JWT bridge chart skeleton - DONE
 
 **Files:**
 
@@ -146,7 +158,7 @@ git commit -m "feat: pin custom ppe revision"
 - Consumes: the pinned Praxis image reference supplied by `values.image`.
 - Produces: a Helm chart named `praxis-ppe-jwt-bridge` with helpers `ppejwt.name`, `ppejwt.labels`, and `ppejwt.host`.
 
-- [ ] **Step 1: Write the failing chart-render test**
+- [x] **Step 1: Write the failing chart-render test**
 
 Create `tests/test_praxis_ppe_jwt_bridge_chart.py`:
 
@@ -192,7 +204,7 @@ class PraxisJwtBridgeChartTests(unittest.TestCase):
         self.assertEqual(self.result.returncode, 0)
 ```
 
-- [ ] **Step 2: Run the test and verify it fails**
+- [x] **Step 2: Run the test and verify it fails**
 
 Run:
 
@@ -202,7 +214,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: the test fails because the chart does not exist.
 
-- [ ] **Step 3: Implement the chart skeleton**
+- [x] **Step 3: Implement the chart skeleton**
 
 Create `charts/praxis-ppe-jwt-bridge/Chart.yaml`:
 
@@ -300,7 +312,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 ```
 
-- [ ] **Step 4: Run the test and verify it passes**
+- [x] **Step 4: Run the test and verify it passes**
 
 Run:
 
@@ -310,7 +322,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: the chart renders and the core-resource test passes.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add charts/praxis-ppe-jwt-bridge tests/test_praxis_ppe_jwt_bridge_chart.py
@@ -319,7 +331,7 @@ git commit -m "feat: add jwt bridge chart"
 
 ---
 
-### Task 3: Add the Praxis and PPE policy documents
+### Task 3: Add the Praxis and PPE policy documents - DONE
 
 **Files:**
 
@@ -333,7 +345,7 @@ git commit -m "feat: add jwt bridge chart"
 - Consumes: `values.upstream`, `values.ppe`.
 - Produces: two templated YAML documents that later tasks mount as `/etc/praxis/config.yaml` and `/etc/praxis/ppe-policy.yaml`.
 
-- [ ] **Step 1: Extend the failing tests**
+- [x] **Step 1: Extend the failing tests**
 
 Add these assertions to `PraxisJwtBridgeChartTests`:
 
@@ -369,7 +381,7 @@ Add these assertions to `PraxisJwtBridgeChartTests`:
         )
 ```
 
-- [ ] **Step 2: Run the tests and verify they fail**
+- [x] **Step 2: Run the tests and verify they fail**
 
 Run:
 
@@ -379,7 +391,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: the two new tests fail because the ConfigMap keys are absent.
 
-- [ ] **Step 3: Implement `files/praxis.yaml`**
+- [x] **Step 3: Implement `files/praxis.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/files/praxis.yaml`:
 
@@ -415,7 +427,7 @@ filter_chains:
               - "{{ .Values.upstream.service }}.{{ .Release.Namespace }}.svc:{{ .Values.upstream.port }}"
 ```
 
-- [ ] **Step 4: Implement `files/ppe-policy.yaml`**
+- [x] **Step 4: Implement `files/ppe-policy.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/files/ppe-policy.yaml`:
 
@@ -475,7 +487,7 @@ routes:
         - "delegate(ppe-jwt-bridge, target: upstream, audience: {{ .Values.ppe.downstreamAudience }}, permissions: [{{ join ", " .Values.ppe.requiredPermissions }}])"
 ```
 
-- [ ] **Step 5: Implement `templates/config.yaml`**
+- [x] **Step 5: Implement `templates/config.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/config.yaml`:
 
@@ -493,7 +505,7 @@ data:
     {{- tpl (.Files.Get "files/ppe-policy.yaml") . | nindent 4 }}
 ```
 
-- [ ] **Step 6: Run the tests and verify they pass**
+- [x] **Step 6: Run the tests and verify they pass**
 
 Run:
 
@@ -503,7 +515,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: all chart tests pass.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```sh
 git add charts/praxis-ppe-jwt-bridge/files tests/test_praxis_ppe_jwt_bridge_chart.py
@@ -512,7 +524,7 @@ git commit -m "feat: configure jwt bridge policy"
 
 ---
 
-### Task 4: Add the OpenShift resources and secret mount
+### Task 4: Add the OpenShift resources and secret mount - DONE
 
 **Files:**
 
@@ -526,7 +538,7 @@ git commit -m "feat: configure jwt bridge policy"
 - Consumes: the chart files from Task 3 and `values.ppe.clientSecret`.
 - Produces: a Deployment, Service, Route, and ConfigMap that mount the policy files and Keycloak client secret.
 
-- [ ] **Step 1: Extend the failing tests**
+- [x] **Step 1: Extend the failing tests**
 
 Add these assertions to `PraxisJwtBridgeChartTests`:
 
@@ -559,7 +571,7 @@ Add these assertions to `PraxisJwtBridgeChartTests`:
         self.assertEqual(route["spec"]["port"]["targetPort"], "http")
 ```
 
-- [ ] **Step 2: Run the tests and verify they fail**
+- [x] **Step 2: Run the tests and verify they fail**
 
 Run:
 
@@ -569,7 +581,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: the new resource tests fail.
 
-- [ ] **Step 3: Implement `templates/deployment.yaml`**
+- [x] **Step 3: Implement `templates/deployment.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/deployment.yaml`:
 
@@ -645,7 +657,7 @@ spec:
                 path: client-secret
 ```
 
-- [ ] **Step 4: Implement `templates/service.yaml`**
+- [x] **Step 4: Implement `templates/service.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/service.yaml`:
 
@@ -666,7 +678,7 @@ spec:
       targetPort: http
 ```
 
-- [ ] **Step 5: Implement `templates/route.yaml`**
+- [x] **Step 5: Implement `templates/route.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/route.yaml`:
 
@@ -689,7 +701,7 @@ spec:
     insecureEdgeTerminationPolicy: Redirect
 ```
 
-- [ ] **Step 6: Run the tests and verify they pass**
+- [x] **Step 6: Run the tests and verify they pass**
 
 Run:
 
@@ -699,7 +711,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: all chart tests pass.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```sh
 git add charts/praxis-ppe-jwt-bridge/templates tests/test_praxis_ppe_jwt_bridge_chart.py
@@ -708,7 +720,7 @@ git commit -m "feat: deploy jwt bridge gateway"
 
 ---
 
-### Task 5: Add the echo upstream and end-to-end test Job
+### Task 5: Add the echo upstream and end-to-end test Job - DONE
 
 **Files:**
 
@@ -723,7 +735,7 @@ git commit -m "feat: deploy jwt bridge gateway"
 - Consumes: `values.echo`, `values.test`, and the Route host helper.
 - Produces: an optional echo Deployment/Service and a `helm test` Job that sends one request through Praxis and verifies the delegated `Authorization` header.
 
-- [ ] **Step 1: Extend the failing tests**
+- [x] **Step 1: Extend the failing tests**
 
 Add these assertions to `PraxisJwtBridgeChartTests`:
 
@@ -737,7 +749,7 @@ Add these assertions to `PraxisJwtBridgeChartTests`:
         self.assertTrue(container["args"][0].startswith("/opt/test/"))
 ```
 
-- [ ] **Step 2: Run the test and verify it fails**
+- [x] **Step 2: Run the test and verify it fails**
 
 Run:
 
@@ -747,7 +759,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: the new test fails because the echo and test Job templates are absent.
 
-- [ ] **Step 3: Implement `files/echo.py`**
+- [x] **Step 3: Implement `files/echo.py`**
 
 Create `charts/praxis-ppe-jwt-bridge/files/echo.py`:
 
@@ -773,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), Handler).serve_forever()
 ```
 
-- [ ] **Step 4: Implement `files/test_connection.py`**
+- [x] **Step 4: Implement `files/test_connection.py`**
 
 Create `charts/praxis-ppe-jwt-bridge/files/test_connection.py`:
 
@@ -800,7 +812,7 @@ assert authorization and authorization.startswith("Bearer "), authorization
 print("PASS: Praxis attached the delegated bearer token")
 ```
 
-- [ ] **Step 5: Implement `templates/echo.yaml`**
+- [x] **Step 5: Implement `templates/echo.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/echo.yaml`:
 
@@ -882,7 +894,7 @@ spec:
 {{- end }}
 ```
 
-- [ ] **Step 6: Implement `templates/test-connection.yaml`**
+- [x] **Step 6: Implement `templates/test-connection.yaml`**
 
 Create `charts/praxis-ppe-jwt-bridge/templates/test-connection.yaml`:
 
@@ -948,7 +960,7 @@ data:
 {{- end }}
 ```
 
-- [ ] **Step 7: Run the tests and verify they pass**
+- [x] **Step 7: Run the tests and verify they pass**
 
 Run:
 
@@ -958,7 +970,7 @@ python3 -m unittest tests.test_praxis_ppe_jwt_bridge_chart -v
 
 Expected: all chart tests pass.
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```sh
 git add charts/praxis-ppe-jwt-bridge/files tests/test_praxis_ppe_jwt_bridge_chart.py
@@ -967,7 +979,7 @@ git commit -m "test: add jwt bridge end to end check"
 
 ---
 
-### Task 6: Add Keycloak event verification
+### Task 6: Add Keycloak event verification - DONE
 
 **Files:**
 
@@ -979,7 +991,7 @@ git commit -m "test: add jwt bridge end to end check"
 - Consumes: Keycloak Admin REST API credentials from environment variables.
 - Produces: a standalone verifier that confirms `JWT_AUTHORIZATION_GRANT` and `TOKEN_EXCHANGE` events exist after a test request.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_verify_ppe_jwt_bridge_events.py`:
 
@@ -1015,7 +1027,7 @@ if __name__ == "__main__":
     unittest.main()
 ```
 
-- [ ] **Step 2: Run the test and verify it fails**
+- [x] **Step 2: Run the test and verify it fails**
 
 Run:
 
@@ -1025,7 +1037,7 @@ python3 -m unittest tests.test_verify_ppe_jwt_bridge_events -v
 
 Expected: the test fails because the script does not exist.
 
-- [ ] **Step 3: Implement the verifier**
+- [x] **Step 3: Implement the verifier**
 
 Create `scripts/verify-ppe-jwt-bridge-events.py`:
 
@@ -1085,7 +1097,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 4: Run the test and verify it passes**
+- [x] **Step 4: Run the test and verify it passes**
 
 Run:
 
@@ -1095,7 +1107,7 @@ python3 -m unittest tests.test_verify_ppe_jwt_bridge_events -v
 
 Expected: the test passes.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```sh
 git add scripts/verify-ppe-jwt-bridge-events.py tests/test_verify_ppe_jwt_bridge_events.py
@@ -1104,7 +1116,7 @@ git commit -m "test: verify jwt bridge keycloak events"
 
 ---
 
-### Task 7: Document and validate the deployment
+### Task 7: Document and validate the deployment - IN_PROGRESS
 
 **Files:**
 
@@ -1116,7 +1128,7 @@ git commit -m "test: verify jwt bridge keycloak events"
 - Consumes: the completed chart, build script, and verifier.
 - Produces: operator instructions and final validation evidence.
 
-- [ ] **Step 1: Add the chart README**
+- [x] **Step 1: Add the chart README**
 
 Create `charts/praxis-ppe-jwt-bridge/README.md` with:
 
@@ -1159,16 +1171,21 @@ python3 scripts/verify-ppe-jwt-bridge-events.py \
 ```
 ```
 
-- [ ] **Step 2: Update `docs/INDEX.md`**
+- [x] **Step 2: Update `docs/INDEX.md`**
 
 Add an entry that points to `charts/praxis-ppe-jwt-bridge/README.md` and describes when to use it.
 
 - [ ] **Step 3: Run the focused validation suite**
 
+Status: partially complete. The JWT bridge unit, shell syntax, ShellCheck, Python compilation, and Helm lint checks passed. The originally recorded `unittest discover` command was too broad because it also ran unrelated workflow-delegation tests; use the focused module list below.
+
 Run:
 
 ```sh
-python3 -m unittest discover -s tests -p 'test_*.py'
+python3 -m unittest \
+  tests.test_build_praxis \
+  tests.test_praxis_ppe_jwt_bridge_chart \
+  tests.test_verify_ppe_jwt_bridge_events
 helm lint charts/praxis-ppe-jwt-bridge
 helm template bridge charts/praxis-ppe-jwt-bridge \
   --values charts/praxis-ppe-jwt-bridge/values.example.yaml \
@@ -1177,7 +1194,7 @@ helm template bridge charts/praxis-ppe-jwt-bridge \
 
 Expected: all tests and Helm checks pass.
 
-- [ ] **Step 4: Build and publish the image**
+- [x] **Step 4: Build and publish the image**
 
 Run:
 
@@ -1188,7 +1205,7 @@ make push
 
 Expected: the image is built from the pinned PPE revision and pushed to the configured registry.
 
-- [ ] **Step 5: Deploy and run the live test**
+- [x] **Step 5: Deploy and run the live test**
 
 Run:
 
@@ -1205,6 +1222,8 @@ Expected: the Job prints `PASS: Praxis attached the delegated bearer token`.
 
 - [ ] **Step 6: Verify Keycloak events**
 
+Status: not run after the successful live request.
+
 Run:
 
 ```sh
@@ -1215,7 +1234,7 @@ python3 scripts/verify-ppe-jwt-bridge-events.py \
 
 Expected: the script prints `PASS: Keycloak recorded the JWT import and token exchange events`.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```sh
 git add charts/praxis-ppe-jwt-bridge/README.md docs/INDEX.md
