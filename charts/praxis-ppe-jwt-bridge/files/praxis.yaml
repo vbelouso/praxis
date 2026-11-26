@@ -1,0 +1,29 @@
+admin:
+  metrics_address: "127.0.0.1:9902"
+
+listeners:
+  - name: jwt-bridge
+    address: "0.0.0.0:8080"
+    filter_chains:
+      - jwt-bridge
+
+insecure_options:
+  allow_private_upstreams: true
+
+filter_chains:
+  - name: jwt-bridge
+    filters:
+      - filter: policy
+        config_path: /etc/praxis/ppe-policy.yaml
+        allow_private_idp: true
+
+      - filter: router
+        routes:
+          - path_prefix: "/"
+            cluster: upstream
+
+      - filter: load_balancer
+        clusters:
+          - name: upstream
+            endpoints:
+              - "{{ .Values.upstream.service }}.{{ .Release.Namespace }}.svc:{{ .Values.upstream.port }}"

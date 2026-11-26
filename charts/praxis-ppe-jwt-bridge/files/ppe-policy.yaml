@@ -1,0 +1,53 @@
+plugins:
+  - name: external-jwt
+    kind: identity/jwt
+    hooks: [identity.resolve]
+    capabilities: [perform_http]
+    config:
+      role: user
+      credential:
+        kind: header
+        name: Authorization
+      trusted_issuers:
+        - issuer: {{ .Values.ppe.issuer | quote }}
+          audiences:
+            - {{ .Values.ppe.audience | quote }}
+          algorithms: [RS256]
+          decoding_key:
+            kind: jwks_url
+            url: {{ printf "%s/protocol/openid-connect/certs" .Values.ppe.issuer | quote }}
+
+  - name: ppe-jwt-bridge
+    kind: delegator/oauth
+    hooks: [token.delegate]
+    capabilities:
+      - perform_http
+      - read_inbound_credentials
+      - read_subject
+      - read_client
+      - write_delegated_tokens
+    config:
+      token_endpoint: {{ printf "%s/protocol/openid-connect/token" .Values.ppe.issuer | quote }}
+      client_id: {{ .Values.ppe.clientId | quote }}
+      client_secret_source:
+        kind: file
+        path: /etc/praxis/secrets/client-secret
+      subject_import:
+        kind: jwt_bearer
+        authorization_server_audience: {{ .Values.ppe.audience | quote }}
+      default_outbound_header: Authorization
+      allowed_extra_scopes:
+        - profile
+        - email
+
+global:
+  authentication:
+    - external-jwt
+
+routes:
+  - http:
+      path_prefix: /
+    authorization:
+      pre_invocation:
+        - "require(authenticated)"
+        - "delegate(ppe-jwt-bridge, target: upstream, audience: {{ .Values.ppe.downstreamAudience }}, permissions: [{{ join ", " .Values.ppe.requiredPermissions }}])"
