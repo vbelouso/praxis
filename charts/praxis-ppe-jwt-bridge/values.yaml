@@ -1,0 +1,34 @@
+image: ""
+imagePullPolicy: IfNotPresent
+imagePullSecrets: []
+appsDomain: ""
+route:
+  host: ""
+replicaCount: 1
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+upstream:
+  service: ""
+  port: 8080
+ppe:
+  issuer: ""
+  audience: ppe-jwt-bridge
+  clientId: ppe-jwt-bridge
+  clientSecret:
+    existingSecret: ""
+    key: client-secret
+  downstreamAudience: ""
+  requiredPermissions:
+    - read
+echo:
+  enabled: false
+test:
+  enabled: false
+  image: registry.access.redhat.com/ubi9/python-312:latest
+  externalJwtSecret: ""
+  externalJwtKey: external-jwt

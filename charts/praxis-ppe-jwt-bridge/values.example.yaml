@@ -1,0 +1,23 @@
+image: quay.io/example/praxis-ppe-jwt-bridge:latest
+appsDomain: apps.example.org
+route:
+  host: praxis-jwt-bridge.apps.example.org
+upstream:
+  service: bridge-echo
+  port: 8080
+ppe:
+  issuer: https://keycloak.apps.example.org/realms/praxis
+  audience: ppe-jwt-bridge
+  clientId: ppe-jwt-bridge
+  clientSecret:
+    existingSecret: ppe-jwt-bridge-client
+    key: client-secret
+  downstreamAudience: downstream-api
+  requiredPermissions:
+    - read
+echo:
+  enabled: true
+test:
+  enabled: true
+  externalJwtSecret: external-jwt
+  externalJwtKey: external-jwt
