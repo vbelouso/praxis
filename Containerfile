@@ -15,7 +15,7 @@ FROM rust:1.96-alpine3.24 AS builder
 # Alpine Rust image's default) and the builder needs the OpenSSL headers.
 ENV RUSTFLAGS="-C target-feature=-crt-static" \
     CARGO_TARGET_DIR=/src/target
-RUN apk add --no-cache musl-dev pkgconf cmake make g++ openssl-dev
+RUN apk add --no-cache musl-dev pkgconf cmake make g++ openssl-dev git
 
 WORKDIR /src
 

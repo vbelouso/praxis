@@ -3,7 +3,7 @@ appsDomain: apps.example.org
 route:
   host: praxis-jwt-bridge.apps.example.org
 upstream:
-  service: bridge-echo
+  service: ppe-jwt-bridge-echo
   port: 8080
 ppe:
   issuer: https://keycloak.apps.example.org/realms/praxis

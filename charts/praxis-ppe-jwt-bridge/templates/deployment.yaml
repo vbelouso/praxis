@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "ppejwt.name" . }}-praxis
+  annotations:
+    checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
   labels:
     {{- include "ppejwt.labels" . | nindent 4 }}
 spec:

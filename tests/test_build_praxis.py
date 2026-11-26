@@ -22,7 +22,11 @@ class BuildPreparationTests(unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         (self.source / "crates/server").mkdir(parents=True)
-        (self.source / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/server"]\n')
+        (self.source / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/server"]\n\n'
+            '[dependencies]\n'
+            'ppe = { version = "0.7.0", package = "praxis-policy", default-features = false }\n'
+        )
         (self.source / "crates/server/Cargo.toml").write_text('[package]\nname = "praxis-proxy"\n[dependencies]\n')
         self.git(self.source, "init", "--quiet")
         self.git(self.source, "add", ".")
@@ -37,7 +41,7 @@ class BuildPreparationTests(unittest.TestCase):
         integration = self.root / "integration"
         integration.mkdir()
         (integration / "ppe-source.txt").write_text(
-            "git@github.com:vbelouso/praxis-ppe.git\n"
+            "https://github.com/vbelouso/praxis-ppe.git\n"
         )
         (integration / "ppe-revision.txt").write_text(
             "b75cbf4b49b8bf86d71c005b98be2b938123c347\n"
@@ -59,14 +63,13 @@ class BuildPreparationTests(unittest.TestCase):
 
     def test_preparation_is_isolated_idempotent_and_relocatable(self):
         BUILD.prepare(str(self.source))
-        manifest = (BUILD.DESTINATION / "crates/server/Cargo.toml").read_text()
-        self.assertIn('path = "../../../../extensions/workflow-delegation-filter"', manifest)
+        manifest = (BUILD.DESTINATION / "Cargo.toml").read_text()
         self.assertIn('praxis-proxy-core = { path = "crates/core" }',
-                      (BUILD.DESTINATION / "Cargo.toml").read_text())
-        timestamp = (BUILD.DESTINATION / "crates/server/Cargo.toml").stat().st_mtime_ns
+                      manifest)
+        timestamp = (BUILD.DESTINATION / "Cargo.toml").stat().st_mtime_ns
         BUILD.prepare(str(self.source))
-        self.assertEqual(timestamp, (BUILD.DESTINATION / "crates/server/Cargo.toml").stat().st_mtime_ns)
-        self.assertEqual(manifest, (BUILD.DESTINATION / "crates/server/Cargo.toml").read_text())
+        self.assertEqual(timestamp, (BUILD.DESTINATION / "Cargo.toml").stat().st_mtime_ns)
+        self.assertEqual(manifest, (BUILD.DESTINATION / "Cargo.toml").read_text())
         self.assertEqual("", self.git(self.source, "status", "--porcelain"))
 
     def test_refuses_unrelated_manifest_edit(self):
@@ -98,6 +101,10 @@ class BuildPreparationTests(unittest.TestCase):
         self.assertIn(
             f'praxis-policy = {{ git = "{BUILD.PPE_SOURCE}", '
             f'rev = "{BUILD.PPE_REVISION}" }}',
+            manifest,
+        )
+        self.assertIn(
+            'ppe = { version = "0.7.0", package = "praxis-policy", default-features = false }',
             manifest,
         )
 

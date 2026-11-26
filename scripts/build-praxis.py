@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the standard Praxis executable with the workflow filter auto-discovered."""
+"""Build the standard Praxis executable with the pinned PPE patch."""
 
 import argparse
 import json
@@ -42,13 +42,7 @@ def prepare(source):
         f"praxis-policy = {{ git = {json.dumps(PPE_SOURCE)}, "
         f"rev = {json.dumps(PPE_REVISION)} }}\n"
     )
-    server = git("show", "HEAD:crates/server/Cargo.toml")
-    dependency = ("praxis-workflow-delegation-filter = { path = "
-                  + json.dumps(os.path.relpath(ROOT / "extensions/workflow-delegation-filter",
-                                            DESTINATION / "crates/server"))
-                  + " }\n")
-    server = server.replace("[dependencies]\n", "[dependencies]\n" + dependency, 1)
-    expected = {"Cargo.toml": manifest, "crates/server/Cargo.toml": server}
+    expected = {"Cargo.toml": manifest}
     changed = set(git("diff", "--name-only", "HEAD").splitlines())
     if changed - {*expected, "Cargo.lock"} or git("ls-files", "--others", "--exclude-standard").strip():
         raise SystemExit("Runtime checkout contains unrelated changes; preserving them")
@@ -64,7 +58,9 @@ def prepare(source):
 def main():
     """Prepare the runtime and pass optional build arguments to Cargo."""
     parser = argparse.ArgumentParser(description=__doc__)
-    default_source = ROOT / ".build" / "praxis"
+    default_source = ROOT / "praxis-src"
+    if not default_source.exists():
+        default_source = ROOT / ".build" / "praxis"
     parser.add_argument("--source", default=str(default_source) if default_source.exists()
                         else "https://github.com/praxis-proxy/praxis.git")
     parser.add_argument("--prepare-only", action="store_true")
