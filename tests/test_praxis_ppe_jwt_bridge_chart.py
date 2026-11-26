@@ -70,3 +70,30 @@ class PraxisJwtBridgeChartTests(unittest.TestCase):
                 "path": "/etc/praxis/secrets/client-secret",
             },
         )
+
+    def test_deployment_mounts_policy_and_secret(self):
+        deployment = self.resource("Deployment", "bridge-praxis")
+        pod = deployment["spec"]["template"]["spec"]
+        container = pod["containers"][0]
+        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+        self.assertEqual(mounts["config"]["mountPath"], "/etc/praxis")
+        self.assertEqual(mounts["client-secret"]["mountPath"], "/etc/praxis/secrets")
+        volumes = {volume["name"]: volume for volume in pod["volumes"]}
+        self.assertEqual(
+            volumes["config"]["configMap"]["items"],
+            [
+                {"key": "praxis.yaml", "path": "config.yaml"},
+                {"key": "ppe-policy.yaml", "path": "ppe-policy.yaml"},
+            ],
+        )
+        self.assertEqual(
+            volumes["client-secret"]["secret"]["items"],
+            [{"key": "client-secret", "path": "client-secret"}],
+        )
+
+    def test_service_and_route_target_praxis(self):
+        service = self.resource("Service", "bridge-praxis")
+        self.assertEqual(service["spec"]["ports"][0]["targetPort"], "http")
+        route = self.resource("Route", "bridge-praxis")
+        self.assertEqual(route["spec"]["to"]["name"], "bridge-praxis")
+        self.assertEqual(route["spec"]["port"]["targetPort"], "http")

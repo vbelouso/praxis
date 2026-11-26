@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ppejwt.name" . }}-praxis
+  labels:
+    {{- include "ppejwt.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/name: praxis-ppe-jwt-bridge
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

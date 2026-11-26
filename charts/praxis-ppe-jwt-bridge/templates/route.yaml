@@ -1,0 +1,16 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "ppejwt.name" . }}-praxis
+  labels:
+    {{- include "ppejwt.labels" . | nindent 4 }}
+spec:
+  host: {{ include "ppejwt.host" . | quote }}
+  to:
+    kind: Service
+    name: {{ include "ppejwt.name" . }}-praxis
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ppejwt.name" . }}-praxis
+  labels:
+    {{- include "ppejwt.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/name: praxis-ppe-jwt-bridge
+  template:
+    metadata:
+      labels:
+        {{- include "ppejwt.labels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: praxis
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 9902
+          volumeMounts:
+            - name: config
+              mountPath: /etc/praxis
+              readOnly: true
+            - name: client-secret
+              mountPath: /etc/praxis/secrets
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthy
+              port: admin
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "ppejwt.name" . }}-config
+            items:
+              - key: praxis.yaml
+                path: config.yaml
+              - key: ppe-policy.yaml
+                path: ppe-policy.yaml
+        - name: client-secret
+          secret:
+            secretName: {{ .Values.ppe.clientSecret.existingSecret | quote }}
+            items:
+              - key: {{ .Values.ppe.clientSecret.key | quote }}
+                path: client-secret
