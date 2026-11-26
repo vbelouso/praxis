@@ -1,0 +1,59 @@
+{{- if .Values.test.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "ppejwt.name" . }}-test
+  labels:
+    {{- include "ppejwt.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: test
+          image: {{ .Values.test.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: [/usr/bin/python3]
+          args: [/opt/test/test_connection.py]
+          env:
+            - name: ROUTE_URL
+              value: {{ printf "https://%s" (include "ppejwt.host" .) | quote }}
+          volumeMounts:
+            - name: script
+              mountPath: /opt/test
+              readOnly: true
+            - name: external-jwt
+              mountPath: /opt/external-jwt
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: script
+          configMap:
+            name: {{ include "ppejwt.name" . }}-test-script
+            items:
+              - key: test_connection.py
+                path: test_connection.py
+        - name: external-jwt
+          secret:
+            secretName: {{ .Values.test.externalJwtSecret | quote }}
+            items:
+              - key: {{ .Values.test.externalJwtKey | quote }}
+                path: external-jwt
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ppejwt.name" . }}-test-script
+  labels:
+    {{- include "ppejwt.labels" . | nindent 4 }}
+data:
+  test_connection.py: |
+    {{- .Files.Get "files/test_connection.py" | nindent 4 }}
+{{- end }}

@@ -97,3 +97,11 @@ class PraxisJwtBridgeChartTests(unittest.TestCase):
         route = self.resource("Route", "bridge-praxis")
         self.assertEqual(route["spec"]["to"]["name"], "bridge-praxis")
         self.assertEqual(route["spec"]["port"]["targetPort"], "http")
+
+    def test_echo_and_test_job_render_when_enabled(self):
+        self.resource("Deployment", "bridge-echo")
+        self.resource("Service", "bridge-echo")
+        job = self.resource("Job", "bridge-test")
+        container = job["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["command"], ["/usr/bin/python3"])
+        self.assertTrue(container["args"][0].startswith("/opt/test/"))
