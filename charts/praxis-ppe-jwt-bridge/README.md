@@ -42,37 +42,43 @@ Use the digest when sharing the image with others.
 
 ## Keycloak resources
 
-Create a realm named `ppe-jwt-bridge`.
+The chart includes a repeatable realm import:
 
-Create two confidential clients:
+```text
+charts/praxis-ppe-jwt-bridge/files/keycloak-realm.json
+```
+
+Create or verify the realm with:
+
+```sh
+./scripts/bootstrap-ppe-jwt-bridge-keycloak.sh
+```
+
+The script:
+
+1. Checks whether the `ppe-jwt-bridge` realm already exists.
+2. Creates the realm, clients, client role, and client scope when absent.
+3. Leaves an existing realm untouched.
+
+It does **not** install Keycloak.
+
+The realm import does not contain client secrets. Keycloak generates those
+secrets, and `scripts/prepare-ppe-jwt-bridge-secrets.py` retrieves them later.
+
+The imported realm contains:
+
+- JWT Authorization Grant.
+- Standard Token Exchange.
+- A `read` client role on `ppe-downstream`.
+- A `read` client scope mapped to that role.
+
+It also creates these clients:
 
 | Client | Purpose |
 | --- | --- |
 | `ppe-external-issuer` | Issues the external JWT consumed by Praxis. |
 | `ppe-jwt-bridge` | Performs the downstream token exchange. |
-
-For `ppe-external-issuer`:
-
-- Enable client authentication.
-- Enable service accounts.
-- Disable standard flow and direct access grants.
-- Enable Standard Token Exchange.
-- Add an audience mapper that includes `ppe-jwt-bridge` in access tokens.
-
-For `ppe-jwt-bridge`:
-
-- Enable client authentication.
-- Enable service accounts.
-- Disable standard flow and direct access grants.
-- Enable Standard Token Exchange.
-- Add an audience mapper that includes `ppe-downstream` in access tokens.
-- Grant the `read` permission for the downstream audience.
-
-The realm must also support:
-
-- JWT Authorization Grant.
-- RS256 signing.
-- JWKS publication at `/protocol/openid-connect/certs`.
+| `ppe-downstream` | Defines the downstream audience and `read` permission. |
 
 The external JWT must have exactly one audience:
 
@@ -103,11 +109,13 @@ external-jwt
 
 Do not store these values in Git.
 
-## One-command deployment
+## Automated end-to-end deployment
 
-If Keycloak is already configured and reachable, deploy everything with:
+Run the realm import and deployment together:
 
 ```sh
+./scripts/bootstrap-ppe-jwt-bridge-keycloak.sh
+
 IMAGE=quay.io/vbelouso/praxis-jwt-bridge@sha256:8b8566cbf65243db677739df1d3e55221b7b27b870a16fa2b0c54e7d9917e213 \
 SKIP_BUILD=1 \
 SKIP_PUSH=1 \
